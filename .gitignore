@@ -1,3 +1,10 @@
+# Internal design Docs
+design_docs/
+
+# Temporary files
+*.tmp
+tmp/
+
 # Byte-compiled / optimized / DLL files
 __pycache__/
 *.py[codz]

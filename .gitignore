@@ -5,6 +5,9 @@ design_docs/
 *.tmp
 tmp/
 
+# Permanent userfiles
+user-files/*
+
 # Byte-compiled / optimized / DLL files
 __pycache__/
 *.py[codz]

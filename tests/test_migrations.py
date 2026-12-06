@@ -222,3 +222,56 @@ def test_upgrade_of_a_copy_of_the_real_legacy_database_keeps_its_rows(tmp_dir):
     assert _rows(path, f"SELECT {manga_columns} FROM manga ORDER BY id") == manga_before
     assert _rows(path, "SELECT library_root, check_interval, auto_download, updated_at"
                        " FROM app_settings") == settings_before
+
+
+# --- folder name and running-check columns ---------------------------------
+
+PREVIOUS_REVISION = "0002_mangarr_model"
+
+# The legacy downloader wrote files into a folder named after the title it had at the time.
+LEGACY_VOLUMES = [
+    (1, 2, 1, "Ame to Kimi to Vol. 1.epub", "2026-11-02 08:00:00.000000", None),
+    (2, 2, 2, "Ame to Kimi to Vol. 2.epub", "2026-11-02 08:00:00.000000", None),
+    (3, 1, 1, None, "2026-11-01 04:04:15.201741", None),
+]
+
+
+def test_upgrade_adds_folder_name_and_running_since_as_empty_columns(upgraded_db):
+    assert "folder_name" in _columns(upgraded_db, "manga")
+    assert "running_since" in _columns(upgraded_db, "scheduled_tasks")
+    assert _rows(upgraded_db, "SELECT running_since FROM scheduled_tasks") == [(None,)]
+
+
+def test_upgrade_stores_the_folder_that_holds_a_manga_s_files(legacy_db):
+    with closing(sqlite3.connect(legacy_db)) as connection, connection:
+        connection.executemany("INSERT INTO volumes VALUES (?, ?, ?, ?, ?, ?)", LEGACY_VOLUMES)
+    command.upgrade(_alembic_config(legacy_db), "head")
+    assert _rows(legacy_db, "SELECT id, folder_name FROM manga ORDER BY id") == [
+        (1, None),
+        (2, "Ame to Kimi to"),
+    ]
+
+
+def test_upgrade_from_the_previous_revision_keeps_manga_rows(legacy_db):
+    cfg = _alembic_config(legacy_db)
+    command.upgrade(cfg, PREVIOUS_REVISION)
+    with closing(sqlite3.connect(legacy_db)) as connection, connection:
+        connection.execute(
+            "INSERT INTO volumes (manga_id, volume_label, sort_key, chapter_count, file_path, file_state)"
+            " VALUES (1, '1', 1.0, 3, 'Renamed Folder/Renamed Folder Vol. 1.epub', 'downloaded')"
+        )
+    command.upgrade(cfg, "head")
+    names = ", ".join(MANGA_COLUMNS)
+    assert _rows(legacy_db, f"SELECT {names} FROM manga ORDER BY id") == MANGA
+    assert _rows(legacy_db, "SELECT id, folder_name FROM manga ORDER BY id") == [
+        (1, "Renamed Folder"),
+        (2, None),
+    ]
+
+
+def test_downgrade_to_the_previous_revision_drops_the_new_columns(upgraded_db):
+    command.downgrade(_alembic_config(upgraded_db), PREVIOUS_REVISION)
+    assert "folder_name" not in _columns(upgraded_db, "manga")
+    assert "running_since" not in _columns(upgraded_db, "scheduled_tasks")
+    names = ", ".join(MANGA_COLUMNS)
+    assert _rows(upgraded_db, f"SELECT {names} FROM manga ORDER BY id") == MANGA

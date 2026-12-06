@@ -10,13 +10,14 @@ from pathlib import Path
 from typing import Any, Mapping, Optional
 
 import jinja2
-from fastapi import FastAPI, Request
-from fastapi.responses import Response
+from fastapi import Depends, FastAPI, Request
+from fastapi.openapi.docs import get_redoc_html, get_swagger_ui_html
+from fastapi.responses import JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
 from app import constants
-from app.dependencies import is_htmx
+from app.dependencies import is_htmx, require_admin
 from app.validators import ValidationError
 from config.settings import Settings
 from services.errors import DatabaseBusyError, MangaDexError
@@ -31,6 +32,12 @@ STATIC_DIR = FRONTEND_DIR / "static"
 DATABASE_BUSY_MESSAGE = "The database is busy. Please retry."
 MANGADEX_UNAVAILABLE_MESSAGE = "MangaDex is unavailable. Please try again later."
 GENERIC_ERROR_MESSAGE = "Mangarr could not complete the request. Please try again."
+
+API_DOCS_PATH = "/docs"
+API_REDOC_PATH = "/redoc"
+OPENAPI_PATH = "/openapi.json"
+# Served only with MANGARR_DEBUG on; app.security relaxes the CSP for exactly these paths.
+API_DOCS_PATHS = frozenset({API_DOCS_PATH, API_REDOC_PATH, OPENAPI_PATH})
 
 
 def create_templates() -> Jinja2Templates:
@@ -61,7 +68,8 @@ def render(
     )
 
 
-def _error_response(request: Request, status_code: int, message: str, title: Optional[str] = None) -> Response:
+def error_response(request: Request, status_code: int, message: str, title: Optional[str] = None) -> Response:
+    """Render an error as the notification partial for HTMX requests and as the error page otherwise."""
     # HTMX swaps error bodies into #notifications, so it gets the bare notification partial.
     if is_htmx(request):
         return render(
@@ -74,29 +82,29 @@ def _error_response(request: Request, status_code: int, message: str, title: Opt
 
 async def _validation_error_handler(request: Request, exc: ValidationError) -> Response:
     if is_htmx(request):
-        return _error_response(request, 422, exc.message)
+        return error_response(request, 422, exc.message)
     # A router opts in to redisplay by naming its form template before validating.
     template = getattr(request.state, "form_template", None)
     if template is None:
-        return _error_response(request, 422, exc.message, title="Invalid input")
+        return error_response(request, 422, exc.message, title="Invalid input")
     context = dict(getattr(request.state, "form_context", None) or {})
     context["errors"] = {exc.field: exc.message}
     return render(request, template, context)
 
 
 async def _database_busy_handler(request: Request, exc: DatabaseBusyError) -> Response:
-    return _error_response(request, 503, DATABASE_BUSY_MESSAGE, title="Database busy")
+    return error_response(request, 503, DATABASE_BUSY_MESSAGE, title="Database busy")
 
 
 async def _mangadex_error_handler(request: Request, exc: MangaDexError) -> Response:
     logger.warning("MangaDex request failed on %s %s: %s", request.method, request.url.path, exc)
-    return _error_response(request, 503, MANGADEX_UNAVAILABLE_MESSAGE, title="MangaDex is unavailable")
+    return error_response(request, 503, MANGADEX_UNAVAILABLE_MESSAGE, title="MangaDex is unavailable")
 
 
 async def _unhandled_error_handler(request: Request, exc: Exception) -> Response:
     # Only the path is logged: query strings can carry values that must stay out of logs.
     logger.error("Unhandled error on %s %s", request.method, request.url.path, exc_info=exc)
-    return _error_response(request, 500, GENERIC_ERROR_MESSAGE)
+    return error_response(request, 500, GENERIC_ERROR_MESSAGE)
 
 
 def _include_routers(app: FastAPI) -> None:
@@ -137,12 +145,29 @@ def _include_routers(app: FastAPI) -> None:
         app.include_router(module.router)
 
 
+def _add_api_docs(app: FastAPI) -> None:
+    # Added by hand rather than through FastAPI's docs_url so every docs path requires an Administrator.
+    admin_only = [Depends(require_admin)]
+
+    @app.get(OPENAPI_PATH, include_in_schema=False, dependencies=admin_only)
+    def openapi_schema() -> JSONResponse:
+        return JSONResponse(app.openapi())
+
+    @app.get(API_DOCS_PATH, include_in_schema=False, dependencies=admin_only)
+    def swagger_ui() -> Response:
+        return get_swagger_ui_html(openapi_url=OPENAPI_PATH, title=f"{app.title} API docs")
+
+    @app.get(API_REDOC_PATH, include_in_schema=False, dependencies=admin_only)
+    def redoc() -> Response:
+        return get_redoc_html(openapi_url=OPENAPI_PATH, title=f"{app.title} API reference")
+
+
 def create_app(config: Settings, services: AppServices) -> FastAPI:
     """Build the Web_App around ``config`` and the web-safe ``services``."""
     # Deferred for the same reason as the routers: these modules may import from the app package.
     from app import security, session_gate, worker_banner
 
-    # The interactive API docs load assets from a CDN, which the same-origin CSP forbids.
+    # FastAPI's own docs routes are off; with debug on, _add_api_docs serves them to Administrators only.
     app = FastAPI(title="Mangarr", docs_url=None, redoc_url=None, openapi_url=None)
     app.state.config = config
     app.state.services = services
@@ -161,4 +186,6 @@ def create_app(config: Settings, services: AppServices) -> FastAPI:
     app.add_exception_handler(Exception, _unhandled_error_handler)
 
     _include_routers(app)
+    if config.debug:
+        _add_api_docs(app)
     return app

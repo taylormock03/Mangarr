@@ -14,6 +14,7 @@ DEFAULT_WORKER_NICE = 10
 DEFAULT_WORKER_IO_CLASS = "best-effort"
 
 _TRUE_VALUES = {"1", "true", "yes", "on"}
+_DEBUG_TRUE_VALUES = {"1", "true", "yes"}
 
 
 @dataclass(frozen=True)
@@ -26,6 +27,8 @@ class Settings:
     # Kept out of repr so the key never ends up in logs or tracebacks.
     secret_key: Optional[str] = field(default=None, repr=False)
     secure_cookies: bool = False
+    # Serves the interactive API docs to Administrators; off in normal use.
+    debug: bool = False
 
 
 def _get(environ: Mapping[str, str], name: str) -> Optional[str]:
@@ -47,6 +50,7 @@ def _get_int(environ: Mapping[str, str], name: str, default: int) -> int:
 def load_settings(environ: Optional[Mapping[str, str]] = None) -> Settings:
     env = os.environ if environ is None else environ
     secure = _get(env, "MANGARR_SECURE_COOKIES")
+    debug = _get(env, "MANGARR_DEBUG")
     return Settings(
         data_dir=Path(_get(env, "MANGARR_DATA_DIR") or DEFAULT_DATA_DIR),
         port=_get_int(env, "MANGARR_PORT", DEFAULT_PORT),
@@ -55,4 +59,5 @@ def load_settings(environ: Optional[Mapping[str, str]] = None) -> Settings:
         worker_io_class=(_get(env, "MANGARR_WORKER_IO_CLASS") or DEFAULT_WORKER_IO_CLASS).lower(),
         secret_key=_get(env, "MANGARR_SECRET_KEY"),
         secure_cookies=secure is not None and secure.lower() in _TRUE_VALUES,
+        debug=debug is not None and debug.lower() in _DEBUG_TRUE_VALUES,
     )

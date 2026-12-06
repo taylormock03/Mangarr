@@ -93,6 +93,9 @@ class Manga(Base):
     cover_retry_pending = Column(Boolean, default=False, nullable=False)
     custom_title = Column(String(500))
     format_override = Column(String(20))
+    # Folder inside the Library_Root that holds the files; it can differ from the Safe_Name
+    # after a collision suffix, and NULL means "derive it from the Display_Title".
+    folder_name = Column(String(500))
     latest_new_volume_at = Column(DateTime)
     created_at = Column(DateTime, default=datetime.utcnow)
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
@@ -195,6 +198,8 @@ class ScheduledTask(Base):
     # Last execution tracking
     last_run_at = Column(DateTime)
     next_run_at = Column(DateTime)
+    # Set while a run is in progress so the Web_App can tell users a check is already running.
+    running_since = Column(DateTime)
     failure_count = Column(Integer, default=0)
     created_at = Column(DateTime, default=datetime.utcnow)
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)

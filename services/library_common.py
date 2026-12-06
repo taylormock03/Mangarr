@@ -20,6 +20,8 @@ logger = logging.getLogger(__name__)
 
 UNKNOWN_VOLUME_LABEL = "Unknown"
 UNKNOWN_VOLUME_SORT_KEY = float("inf")
+# Volume part of the file the Downloader writes, with --create-no-volume, for chapters without a volume.
+NO_VOLUME_FILE_LABEL = "None"
 # Labels such as "Special" are not numbered, but must still sort before the Unknown_Volume.
 NON_NUMERIC_SORT_KEY = sys.float_info.max
 
@@ -138,13 +140,19 @@ def is_converted_format(fmt: str) -> bool:
     return fmt.lower().lstrip(".") in CONVERTED_FORMATS
 
 
+def default_folder_name(manga: Any, settings: Any) -> str:
+    """Safe_Name of the Display_Title; empty when neither the title nor the MangaDex_ID gives one."""
+    # A title made only of reserved characters gives an empty name, which would be the root itself.
+    return safe_name(display_title(manga, settings)) or safe_name(getattr(manga, "mangadex_id", None) or "")
+
+
 def manga_folder(library_root: PathLike, manga: Any, settings: Any) -> Path:
-    """Resolve the Safe_Name folder of a manga inside the Library_Root."""
+    """Resolve the folder of a manga inside the Library_Root, preferring its stored folder name."""
     # An unset Library_Root would otherwise resolve to the current directory.
     if not str(library_root).strip():
         raise ValueError("library root is not set")
-    # A title made only of reserved characters gives an empty name, which would be the root itself.
-    name = safe_name(display_title(manga, settings)) or safe_name(manga.mangadex_id or "")
+    # The stored name keeps a collision suffix that the Display_Title alone cannot reproduce.
+    name = _text(getattr(manga, "folder_name", None)) or default_folder_name(manga, settings)
     if not name:
         raise ValueError("manga has no usable folder name")
     return safe_join(library_root, name)

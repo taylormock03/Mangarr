@@ -17,6 +17,7 @@ ALL_VARIABLES = (
     "MANGARR_WORKER_IO_CLASS",
     "MANGARR_SECRET_KEY",
     "MANGARR_SECURE_COOKIES",
+    "MANGARR_DEBUG",
 )
 
 
@@ -41,6 +42,7 @@ def test_defaults_when_no_variable_is_set(clean_env):
     assert settings.worker_io_class == "best-effort"
     assert settings.secret_key is None
     assert settings.secure_cookies is False
+    assert settings.debug is False
 
 
 def test_every_variable_can_be_overridden_from_the_process_environment(clean_env, tmp_dir):
@@ -51,6 +53,7 @@ def test_every_variable_can_be_overridden_from_the_process_environment(clean_env
     clean_env.setenv("MANGARR_WORKER_IO_CLASS", "idle")
     clean_env.setenv("MANGARR_SECRET_KEY", "k" * 64)
     clean_env.setenv("MANGARR_SECURE_COOKIES", "true")
+    clean_env.setenv("MANGARR_DEBUG", "yes")
 
     settings = load_settings()
 
@@ -61,6 +64,7 @@ def test_every_variable_can_be_overridden_from_the_process_environment(clean_env
     assert settings.worker_io_class == "idle"
     assert settings.secret_key == "k" * 64
     assert settings.secure_cookies is True
+    assert settings.debug is True
 
 
 @pytest.mark.parametrize(
@@ -73,6 +77,7 @@ def test_every_variable_can_be_overridden_from_the_process_environment(clean_env
         ("MANGARR_WORKER_IO_CLASS", "IDLE", "worker_io_class", "idle"),
         ("MANGARR_SECRET_KEY", "from-env", "secret_key", "from-env"),
         ("MANGARR_SECURE_COOKIES", "1", "secure_cookies", True),
+        ("MANGARR_DEBUG", "1", "debug", True),
     ],
 )
 def test_one_override_leaves_the_other_defaults_alone(variable, value, field, expected):
@@ -99,6 +104,16 @@ def test_secure_cookies_accepts_true_spellings(value):
 @pytest.mark.parametrize("value", ["false", "0", "no", "off", "maybe"])
 def test_secure_cookies_is_off_for_other_values(value):
     assert load_settings({"MANGARR_SECURE_COOKIES": value}).secure_cookies is False
+
+
+@pytest.mark.parametrize("value", ["1", "true", "TRUE", "yes", "Yes"])
+def test_debug_accepts_true_spellings(value):
+    assert load_settings({"MANGARR_DEBUG": value}).debug is True
+
+
+@pytest.mark.parametrize("value", ["0", "false", "no", "on", "debug"])
+def test_debug_is_off_for_other_values(value):
+    assert load_settings({"MANGARR_DEBUG": value}).debug is False
 
 
 @pytest.mark.parametrize("variable", ["MANGARR_PORT", "MANGARR_WEB_WORKERS", "MANGARR_WORKER_NICE"])

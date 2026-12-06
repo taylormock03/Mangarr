@@ -1,255 +1,104 @@
-import os
-import sqlite3
+"""SQLite engine and session helpers shared by the Web_Process and the Background_Worker."""
+from __future__ import annotations
 from contextlib import contextmanager
-from typing import Optional, Any, Iterator
-from sqlalchemy import create_engine, text
-from sqlalchemy.orm import sessionmaker
-from models.models import AppSettings, Base, Volume, Manga
-from services.mangadex import parse_metadata_from_json, get_volume_info
-
-
-def init_database(db_path: str = "user-files/mangarr.db") -> object:
-    """
-    Initialize SQLite database with all tables from the schema.
-    
-    Args:
-        db_path: Path to the SQLite database file (default: user-files/mangarr.db)
-    
-    Returns:
-        SQLAlchemy engine for the database
-    
-    Example usage:
-        >>> init_database("./user-files/manga.db")
-        <sqlalchemy.engine.base.Engine object at ...>
-    """
-    # Ensure directory exists
-    db_dir = os.path.dirname(db_path)
-    if db_dir and not os.path.exists(db_dir):
-        os.makedirs(db_dir, exist_ok=True)
-    
-    # Create engine with SQLite
-    db_url = f"sqlite:///{db_path}"
-    engine = create_engine(db_url, connect_args={"check_same_thread": False})
-    
-    # Create all tables (SQLAlchemy handles foreign keys automatically)
-    Base.metadata.create_all(engine)
-    
-    # Verify tables were created
-    with engine.connect() as conn:
-        result = conn.execute(text("SELECT name FROM sqlite_master WHERE type='table'"))
-        tables = [row[0] for row in result.fetchall()]
-    
-    print(f"Database initialized at: {db_path}")
-    print(f"Created tables: {', '.join(sorted(tables))}")
-    
-    return engine
-
-
-def get_session(engine) -> sessionmaker:
-    """
-    Get a database session factory.
-    
-    Args:
-        engine: SQLAlchemy engine
-    
-    Returns:
-        Session factory bound to the engine
-    """
-    return sessionmaker(bind=engine)
-
-
-def ensure_database_exists(db_path: str = "user-files/mangarr.db") -> Optional[object]:
-    """
-    Ensure database exists and is initialized. If it doesn't exist, create it.
-    
-    Args:
-        db_path: Path to the SQLite database file
-    
-    Returns:
-        SQLAlchemy engine if successful, None otherwise
-    
-    Example usage:
-        >>> engine = ensure_database_exists("./user-files/manga.db")
-        >>> session = get_session(engine)()
-    """
-    db_dir = os.path.dirname(db_path)
-    if db_dir and not os.path.exists(db_dir):
-        os.makedirs(db_dir, exist_ok=True)
-    
-    db_url = f"sqlite:///{db_path}"
-    engine = create_engine(db_url, connect_args={"check_same_thread": False})
-    
-    # Create tables if they don't exist
-    Base.metadata.create_all(engine)
-    
-    return engine
-
-
-def get_user_data_path() -> str:
-    """
-    Get the default user data directory path.
-    
-    Returns:
-        Absolute path to user-files directory
-    
-    Example usage:
-        >>> init_database(get_user_data_path())
-        Database initialized at: /full/path/to/user-files/mangarr.db
-    """
-    default_path = os.path.join(os.getcwd(), "user-files", "mangarr.db")
-    return default_path
-
-def initialize_settings(engine) -> None:
-    """
-    Initialize the application settings in the database.
-    
-    Args:
-        engine: SQLAlchemy engine
-    """
-    session = get_session(engine)()
+from pathlib import Path
+from typing import Callable, Iterator, Optional, TypeVar, Union
+from sqlalchemy import create_engine, event
+from sqlalchemy.dialects.sqlite import insert as sqlite_insert
+from sqlalchemy.engine import Engine
+from sqlalchemy.exc import OperationalError
+from sqlalchemy.orm import Session, sessionmaker
+from config.paths import database_path
+from config.settings import load_settings
+from models.models import AppSettings
+from services.errors import DatabaseBusyError
+from services.interfaces import SettingsSnapshot
+T = TypeVar("T")
+BUSY_TIMEOUT_MS = 5000
+WRITE_RETRIES = 3
+_default_session_factory: Optional[sessionmaker] = None
+def _configure_connection(dbapi_connection, _connection_record) -> None:
+    # Pragmas other than journal_mode are per connection, so every pooled connection needs them.
+    cursor = dbapi_connection.cursor()
     try:
-        # Check if settings already exist
-        existing_settings = session.query(AppSettings).first()
-        if not existing_settings:
-            # Create default settings
-            default_settings = AppSettings()
-            session.add(default_settings)
-            session.commit()
-    except Exception as e:
-        session.rollback()
-        raise e
+        cursor.execute("PRAGMA journal_mode=WAL")
+        cursor.execute(f"PRAGMA busy_timeout={BUSY_TIMEOUT_MS}")
+        cursor.execute("PRAGMA foreign_keys=ON")
     finally:
-        session.close()
-
-# Convenience function for quick database creation
-def create_database_in_user_files(db_filename: str = "mangarr.db") -> object:
-    """
-    Create a fresh SQLite database in the ./user-files folder with all schema tables.
-    
-    This is the main entry point for initializing the manga library database.
-    
-    Args:
-        db_filename: Name of the database file (default: mangarr.db)
-    
-    Returns:
-        SQLAlchemy engine for the newly created database
-    
-    Example usage:
-        # Simple initialization
-        >>> engine = create_database_in_user_data()
-        
-        # With custom filename
-        >>> engine = create_database_in_user_data("my_library.db")
-        
-        # Using full path
-        >>> engine = create_database_in_user_data("/path/to/my-db.db")
-    
-    Example session usage:
-        >>> from models.models import User, Manga
-        >>> 
-        >>> engine = create_database_in_user_data()
-        >>> session = get_session(engine)()
-        >>> user = User(username="admin", email="admin@example.com")
-        >>> session.add(user)
-        >>> session.commit()
-        
-    """
-    db_path = os.path.join("user-files", db_filename)
-    
-    # Ensure directory exists
-    db_dir = os.path.dirname(db_path)
-    if db_dir and not os.path.exists(db_dir):
-        os.makedirs(db_dir, exist_ok=True)
-    
-    # Initialize database with all tables
-    engine = create_engine(f"sqlite:///{db_path}", connect_args={"check_same_thread": False})
-    Base.metadata.create_all(engine)
-
-
-    initialize_settings(engine)  # Ensure default settings are created
+        cursor.close()
+def default_database_path() -> Path:
+    return database_path(load_settings().data_dir)
+def create_db_engine(db_path: Union[str, Path, None] = None) -> Engine:
+    """Create an engine for ``db_path``, or for the database file in the Data_Directory."""
+    path = Path(db_path) if db_path is not None else default_database_path()
+    engine = create_engine(
+        f"sqlite:///{path}",
+        # Web workers hand sessions between threads in the async request lifecycle.
+        connect_args={"check_same_thread": False},
+    )
+    event.listen(engine, "connect", _configure_connection)
     return engine
-
-
+def create_session_factory(engine: Engine) -> sessionmaker:
+    return sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
+def init_db(db_path: Union[str, Path, None] = None) -> sessionmaker:
+    """Create the process-wide session factory used when callers pass none."""
+    global _default_session_factory
+    if _default_session_factory is not None:
+        _default_session_factory.kw["bind"].dispose()
+    _default_session_factory = create_session_factory(create_db_engine(db_path))
+    return _default_session_factory
+def get_session_factory() -> sessionmaker:
+    # No lazy default: silently opening the real Data_Directory database from a test would be worse.
+    if _default_session_factory is None:
+        raise RuntimeError("database not initialised; call init_db() first")
+    return _default_session_factory
 @contextmanager
-def ingest_manga(manga_url: str, user_id: int, manga_name: str):
-    """
-    Create a database session and provide it for manga-related operations.
-    
-    Args:
-        manga_url: The URL of the manga being ingested
-        user_id: The ID of the user performing the operation
-        manga_name: The name of the manga being ingested
-    
-    Yields:
-        A SQLAlchemy session for use within a `with` block
-    
-    Example usage:
-        >>> engine = create_database_in_user_files()
-        >>> with ingest_manga("manga-123", 1) as session:
-        ...     # Your logic here - add/update manga records
-        ...     from models.models import Manga
-        ...     manga = Manga(title="Test")
-        ...     session.add(manga)
-        ...     session.commit()
-    
-    """
-    db_path = os.path.join("user-files", "mangarr.db")
-    engine = create_engine(f"sqlite:///{db_path}", connect_args={"check_same_thread": False})
-    
-    # Create tables if they don't exist
-    Base.metadata.create_all(engine)
-    
-    session_factory = sessionmaker(bind=engine, autocommit=False, autoflush=False)
-    session = session_factory()
-    
+def session_scope(session_factory: Optional[sessionmaker] = None) -> Iterator[Session]:
+    """Yield a session that commits on success and rolls back on any error."""
+    session = (session_factory or get_session_factory())()
     try:
-        # Yield control to user - they perform operations here
-        manga_metadata = parse_metadata_from_json(manga_name)
-        manga = Manga(
-                      title=manga_metadata.get("title"), 
-                      artists=manga_metadata.get("artists"),
-                      authors=manga_metadata.get("authors"),
-                      tags=manga_metadata.get("tags"),
-                      description=manga_metadata.get("description"),
-                      website_url=manga_url,
-                      user_id=user_id
-                      )  
-        session.add(manga)
-        session.flush()  # Flush to get manga.id for volume insertion
-
-        volume_metadata = get_volume_info(manga_name)
-        for vol in volume_metadata:
-            volume = Volume(
-                            manga_id=manga.id,
-                            volume_number=vol.get("volume_number"),
-                            file_path=vol.get("file_path")
-                            )
-            session.add(volume)
-        # Commit transaction at the end (user decides when to commit)
+        yield session
         session.commit()
-        
-    except Exception:
+    except BaseException:
         session.rollback()
         raise
-        
     finally:
         session.close()
-
-
-if __name__ == "__main__":
-    # Example: Create database when script is run directly
-    engine = create_database_in_user_files()
-    
-    from models.models import User, Manga
-    
-    # Example usage
-    print("\nDatabase created successfully!")
-    print(f"Database path: {os.path.abspath('user-files/mangarr.db')}")
-    print("\nYou can now use this engine to interact with the database:")
-    print("  engine = create_database_in_user_data()")
-    print("  session = get_session(engine)()")
-
-    ingest_manga("https://mangadex.org/title/7a5e0831-b020-48e5-a8da-261d0b0f6aed/the-restaurant-of-fulfilled-orders", user_id=1, manga_name="The Restaurant Where Wish Come True")
-
-
-
+def _is_locked(exc: OperationalError) -> bool:
+    return "is locked" in str(exc.orig).lower()
+def run_write(fn: Callable[[Session], T], session_factory: Optional[sessionmaker] = None) -> T:
+    """Run ``fn(session)`` in its own transaction, retrying up to 3 times while the database is locked."""
+    last_error: Optional[OperationalError] = None
+    for _ in range(1 + WRITE_RETRIES):
+        try:
+            with session_scope(session_factory) as session:
+                return fn(session)
+        except OperationalError as exc:
+            if not _is_locked(exc):
+                raise
+            last_error = exc
+    raise DatabaseBusyError("the database is busy; please retry") from last_error
+def get_or_create_app_settings(session: Session) -> AppSettings:
+    """Return the single App_Settings row, inserting the defaults if it is missing."""
+    settings = session.get(AppSettings, 1)
+    if settings is not None:
+        return settings
+    # INSERT OR IGNORE so two processes starting at once cannot both fail on the singleton key.
+    session.execute(sqlite_insert(AppSettings).values(id=1).on_conflict_do_nothing(index_elements=["id"]))
+    return session.get(AppSettings, 1)
+def read_settings_snapshot(session: Optional[Session] = None) -> SettingsSnapshot:
+    """Return a detached copy of App_Settings, opening a short session when none is given."""
+    if session is None:
+        with session_scope() as own_session:
+            return read_settings_snapshot(own_session)
+    settings = get_or_create_app_settings(session)
+    return SettingsSnapshot(
+        default_format=settings.default_format,
+        preferred_language=settings.preferred_language,
+        title_preference=settings.title_preference,
+        library_root=settings.library_root or "",
+        check_interval=settings.check_interval,
+        auto_download=settings.auto_download,
+        image_quality=settings.image_quality,
+        revision=settings.revision,
+    )

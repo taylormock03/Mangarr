@@ -1,0 +1,224 @@
+import shutil
+import sqlite3
+from contextlib import closing
+
+import pytest
+from alembic import command
+from alembic.autogenerate import compare_metadata
+from alembic.config import Config
+from alembic.migration import MigrationContext
+from alembic.script import ScriptDirectory
+from sqlalchemy import create_engine
+from sqlalchemy.pool import NullPool
+
+from migrations import EXPECTED_SCHEMA_REVISION
+from models.models import Base
+from tests.conftest import REPO_ROOT, USER_FILES
+
+# Schema written by the code base before Alembic existed, copied from a real legacy database.
+LEGACY_DDL = """
+CREATE TABLE users (
+    id INTEGER NOT NULL, username VARCHAR(100) NOT NULL, email VARCHAR(255) NOT NULL,
+    password_hash VARCHAR(255) NOT NULL, is_active BOOLEAN, is_superuser BOOLEAN,
+    created_at DATETIME, updated_at DATETIME,
+    PRIMARY KEY (id), UNIQUE (username), UNIQUE (email)
+);
+CREATE TABLE app_settings (
+    id INTEGER NOT NULL, default_format VARCHAR(20) NOT NULL, preferred_language VARCHAR(50) NOT NULL,
+    download_directory VARCHAR(500) NOT NULL, check_frequency_hours INTEGER NOT NULL,
+    auto_download BOOLEAN NOT NULL, quality_preference VARCHAR(20) NOT NULL, updated_at DATETIME,
+    PRIMARY KEY (id), CONSTRAINT ck_app_settings_singleton CHECK (id = 1)
+);
+CREATE TABLE scheduled_tasks (
+    id INTEGER NOT NULL, task_type VARCHAR(20), schedule_interval_hours INTEGER, enabled BOOLEAN,
+    last_run_at DATETIME, next_run_at DATETIME, failure_count INTEGER,
+    created_at DATETIME, updated_at DATETIME,
+    PRIMARY KEY (id)
+);
+CREATE TABLE user_sessions (
+    id INTEGER NOT NULL, user_id INTEGER NOT NULL, token_hash VARCHAR(255) NOT NULL,
+    ip_address VARCHAR(45), is_valid BOOLEAN, expires_at DATETIME NOT NULL,
+    PRIMARY KEY (id), FOREIGN KEY(user_id) REFERENCES users (id), UNIQUE (token_hash)
+);
+CREATE TABLE manga (
+    id INTEGER NOT NULL, user_id INTEGER NOT NULL, title VARCHAR(500) NOT NULL,
+    artists JSON, authors JSON, tags JSON, status VARCHAR(20), monitored BOOLEAN,
+    description TEXT, website_url VARCHAR(500), created_at DATETIME, updated_at DATETIME,
+    PRIMARY KEY (id), FOREIGN KEY(user_id) REFERENCES users (id)
+);
+CREATE TABLE user_manga_searches (
+    id INTEGER NOT NULL, user_id INTEGER NOT NULL, search_query VARCHAR(500) NOT NULL,
+    filters_applied TEXT, results_count INTEGER, created_at DATETIME,
+    PRIMARY KEY (id), FOREIGN KEY(user_id) REFERENCES users (id)
+);
+CREATE TABLE volumes (
+    id INTEGER NOT NULL, manga_id INTEGER NOT NULL, volume_number INTEGER NOT NULL,
+    file_path VARCHAR(1000), created_at DATETIME, updated_at DATETIME,
+    PRIMARY KEY (id), FOREIGN KEY(manga_id) REFERENCES manga (id)
+);
+CREATE TABLE user_manga_history (
+    id INTEGER NOT NULL, user_id INTEGER NOT NULL, manga_id INTEGER NOT NULL,
+    viewed_at DATETIME, spent_seconds INTEGER, is_favorite BOOLEAN,
+    PRIMARY KEY (id), FOREIGN KEY(user_id) REFERENCES users (id), FOREIGN KEY(manga_id) REFERENCES manga (id)
+);
+"""
+
+USERS = [
+    (1, "admin", "admin@example.com", "$2b$12$adminhash", 1, 1,
+     "2026-10-01 10:00:00.000001", "2026-10-02 11:00:00.000002"),
+    (2, "reader", "reader@example.com", "$2b$12$readerhash", 0, 0,
+     "2026-10-03 12:00:00.000003", None),
+]
+
+LEGACY_SETTINGS = (1, "epub-volume", "english", "./user-files", 12, 0, "high", "2026-11-01 04:04:10.891797")
+
+MANGA = [
+    (1, 1, "The Restaurant Where Wish Come True", '["Fujita Sanshi"]', '["Fujita Sanshi"]',
+     '["Oneshot", "Drama"]', "ongoing", 1, 'An "abnormal" assassin.',
+     "https://mangadex.org/title/7a5e0831-b020-48e5-a8da-261d0b0f6aed/the-restaurant-of-fulfilled-orders",
+     "2026-11-01 04:04:15.201741", "2026-11-01 04:04:15.201757"),
+    (2, 2, "Ame to Kimi to", '["Nikaido Kou"]', '["Nikaido Kou"]', '["Comedy"]', "completed", 0, None,
+     "https://www.mangadex.org/title/0E8C24A4-3C2A-4F51-9B4C-7D1E2F3A4B5C",
+     "2026-11-02 08:00:00.000000", "2026-11-02 09:00:00.000000"),
+]
+
+MANGA_COLUMNS = (
+    "id", "user_id", "title", "artists", "authors", "tags", "status", "monitored",
+    "description", "website_url", "created_at", "updated_at",
+)
+
+SCHEDULED_TASK = (1, "check", 6, 1, "2026-11-01 05:00:00.000000", "2026-11-01 11:00:00.000000", 2,
+                  "2026-10-01 00:00:00.000000", "2026-11-01 05:00:00.000000")
+
+
+def _alembic_config(db_path):
+    # No config file name, so env.py leaves the test run's logging configuration alone.
+    cfg = Config()
+    cfg.set_main_option("script_location", str(REPO_ROOT / "migrations"))
+    cfg.set_main_option("sqlalchemy.url", f"sqlite:///{db_path}")
+    return cfg
+
+
+def _connect(db_path):
+    connection = sqlite3.connect(db_path)
+    connection.row_factory = sqlite3.Row
+    return closing(connection)
+
+
+def _rows(db_path, sql):
+    with _connect(db_path) as connection:
+        return [tuple(row) for row in connection.execute(sql)]
+
+
+def _columns(db_path, table):
+    with _connect(db_path) as connection:
+        return [row["name"] for row in connection.execute(f"PRAGMA table_info({table})")]
+
+
+@pytest.fixture
+def legacy_db(tmp_dir):
+    path = tmp_dir / "legacy.db"
+    with closing(sqlite3.connect(path)) as connection, connection:
+        connection.executescript(LEGACY_DDL)
+        connection.executemany("INSERT INTO users VALUES (?, ?, ?, ?, ?, ?, ?, ?)", USERS)
+        connection.execute("INSERT INTO app_settings VALUES (?, ?, ?, ?, ?, ?, ?, ?)", LEGACY_SETTINGS)
+        connection.executemany("INSERT INTO manga VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", MANGA)
+        connection.execute("INSERT INTO scheduled_tasks VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)", SCHEDULED_TASK)
+    return path
+
+
+@pytest.fixture
+def upgraded_db(legacy_db):
+    command.upgrade(_alembic_config(legacy_db), "head")
+    return legacy_db
+
+
+def test_head_revision_equals_expected_schema_revision(db_path):
+    script = ScriptDirectory.from_config(_alembic_config(db_path))
+    assert script.get_heads() == [EXPECTED_SCHEMA_REVISION]
+
+
+def test_upgrade_records_expected_schema_revision(upgraded_db):
+    engine = create_engine(f"sqlite:///{upgraded_db}", poolclass=NullPool)
+    try:
+        with engine.connect() as connection:
+            assert MigrationContext.configure(connection).get_current_revision() == EXPECTED_SCHEMA_REVISION
+    finally:
+        engine.dispose()
+
+
+def test_upgrade_keeps_every_user_unchanged(upgraded_db):
+    assert _rows(upgraded_db, "SELECT * FROM users ORDER BY id") == USERS
+
+
+def test_upgrade_keeps_settings_values_in_their_new_columns(upgraded_db):
+    with _connect(upgraded_db) as connection:
+        rows = [dict(row) for row in connection.execute("SELECT * FROM app_settings")]
+    assert rows == [{
+        "id": 1,
+        "default_format": "epub",
+        "preferred_language": "en",
+        "title_preference": "english",
+        "library_root": "./user-files",
+        "check_interval": 12,
+        "auto_download": 0,
+        "image_quality": "original",
+        "revision": 0,
+        "updated_at": "2026-11-01 04:04:10.891797",
+    }]
+
+
+def test_upgrade_keeps_every_manga_row_and_its_legacy_fields(upgraded_db):
+    names = ", ".join(MANGA_COLUMNS)
+    assert _rows(upgraded_db, f"SELECT {names} FROM manga ORDER BY id") == MANGA
+
+
+def test_upgrade_takes_mangadex_id_from_the_legacy_link(upgraded_db):
+    assert _rows(upgraded_db, "SELECT id, mangadex_id, mangadex_url FROM manga ORDER BY id") == [
+        (1, "7a5e0831-b020-48e5-a8da-261d0b0f6aed", MANGA[0][9]),
+        (2, "0e8c24a4-3c2a-4f51-9b4c-7d1e2f3a4b5c", MANGA[1][9]),
+    ]
+
+
+def test_upgrade_drops_the_scheduled_task_interval_and_keeps_run_tracking(upgraded_db):
+    assert "schedule_interval_hours" not in _columns(upgraded_db, "scheduled_tasks")
+    kept = SCHEDULED_TASK[:2] + SCHEDULED_TASK[3:]
+    assert _rows(
+        upgraded_db,
+        "SELECT id, task_type, enabled, last_run_at, next_run_at, failure_count, created_at, updated_at"
+        " FROM scheduled_tasks",
+    ) == [kept]
+
+
+def test_upgraded_schema_matches_the_models(upgraded_db):
+    engine = create_engine(f"sqlite:///{upgraded_db}", poolclass=NullPool)
+    try:
+        with engine.connect() as connection:
+            context = MigrationContext.configure(connection, opts={"compare_type": True})
+            assert compare_metadata(context, Base.metadata) == []
+            assert connection.exec_driver_sql("PRAGMA foreign_key_check").fetchall() == []
+    finally:
+        engine.dispose()
+
+
+def test_upgrade_of_a_copy_of_the_real_legacy_database_keeps_its_rows(tmp_dir):
+    source = USER_FILES / "mangarr.db"
+    if not source.exists():
+        pytest.skip("no legacy database in user-files/ to copy")
+    path = tmp_dir / "copy.db"
+    # Only the copy is opened, so the original stays byte-for-byte unchanged.
+    shutil.copyfile(source, path)
+    # user_id is left out: the real file's manga may point at a deleted user, which the upgrade clears.
+    manga_columns = ", ".join(column for column in MANGA_COLUMNS if column != "user_id")
+    users_before = _rows(path, "SELECT * FROM users ORDER BY id")
+    manga_before = _rows(path, f"SELECT {manga_columns} FROM manga ORDER BY id")
+    settings_before = _rows(path, "SELECT download_directory, check_frequency_hours, auto_download, updated_at"
+                                  " FROM app_settings")
+
+    command.upgrade(_alembic_config(path), "head")
+
+    assert _rows(path, "SELECT version_num FROM alembic_version") == [(EXPECTED_SCHEMA_REVISION,)]
+    assert _rows(path, "SELECT * FROM users ORDER BY id") == users_before
+    assert _rows(path, f"SELECT {manga_columns} FROM manga ORDER BY id") == manga_before
+    assert _rows(path, "SELECT library_root, check_interval, auto_download, updated_at"
+                       " FROM app_settings") == settings_before

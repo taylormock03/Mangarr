@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="384" viewBox="0 0 256 384" role="img" aria-label="No cover available">
+  <rect width="256" height="384" fill="#1e293b"/>
+  <rect x="16" y="16" width="224" height="352" rx="8" fill="none" stroke="#334155" stroke-width="4" stroke-dasharray="12 8"/>
+  <g fill="none" stroke="#64748b" stroke-width="8" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M88 136h64a16 16 0 0 1 16 16v96a16 16 0 0 1-16 16H88z"/>
+    <path d="M88 136v128"/>
+    <path d="M108 168h40M108 196h40"/>
+  </g>
+  <text x="128" y="312" fill="#94a3b8" font-family="sans-serif" font-size="20" text-anchor="middle">No cover</text>
+</svg>

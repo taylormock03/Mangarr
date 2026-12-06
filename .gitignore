@@ -168,6 +168,9 @@ venv/
 ENV/
 env.bak/
 venv.bak/
+.kiro/
+.vscode/
+.agents
 
 # Spyder project settings
 .spyderproject

@@ -1,0 +1,25 @@
+{#
+  Context (signed-in requests only, from app.worker_banner): `worker_status` (WorkerStatus, or None
+  when the heartbeat could not be read), `worker_banner_url`, `worker_banner_refresh_seconds`.
+  The wrapper stays in the page while the worker is online so the polling keeps running.
+#}
+{%- if worker_banner_url is defined and worker_banner_url -%}
+<div id="worker-banner"
+     hx-get="{{ worker_banner_url }}"
+     hx-trigger="every {{ worker_banner_refresh_seconds }}s"
+     hx-swap="outerHTML">
+  {%- if worker_status and not worker_status.online %}
+  <div class="border-b border-red-700 bg-red-950 text-red-100" role="alert">
+    <div class="mx-auto flex max-w-page flex-wrap items-center gap-2 px-4 py-2 text-sm sm:px-6">
+      <p class="font-semibold">Background worker offline</p>
+      {%- if worker_status.last_seen_at %}
+      {#- Heartbeat times are naive UTC. #}
+      <p>Last heartbeat: <time datetime="{{ worker_status.last_seen_at.strftime('%Y-%m-%dT%H:%M:%SZ') }}">{{ worker_status.last_seen_at.strftime('%Y-%m-%d %H:%M:%S') }} UTC</time></p>
+      {%- else %}
+      <p>Last heartbeat: never</p>
+      {%- endif %}
+    </div>
+  </div>
+  {%- endif %}
+</div>
+{%- endif -%}

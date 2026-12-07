@@ -1,0 +1,15 @@
+{#
+  Full-page chapter list of one volume, used when JavaScript or htmx is unavailable.
+  Context: `manga`, `title`, `volume`, `chapters`, `unknown_label`.
+#}
+{% extends "base.html" %}
+{% block title %}{{ title }} · Mangarr{% endblock %}
+{% block content %}
+{%- set name = "Unknown volume" if volume.volume_label == unknown_label else "Volume " ~ volume.volume_label -%}
+<section aria-labelledby="chapters-heading" class="mx-auto w-full max-w-xl">
+  <h1 id="chapters-heading" class="break-words text-2xl font-bold tracking-tight text-white">{{ title }}: {{ name }}</h1>
+  <div class="mt-4">{% include "manga/_chapters.html" %}</div>
+  <a href="{{ constants.MANGA_DETAIL.format(manga_id=manga.id) }}"
+     class="mt-4 inline-block text-sm text-slate-300 underline hover:text-white">Back to {{ title | truncate(60) }}</a>
+</section>
+{% endblock %}

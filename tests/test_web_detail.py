@@ -1,0 +1,570 @@
+"""Manga detail page: content, chapter expansion, view history, file-not-found refresh and 404s."""
+from __future__ import annotations
+
+import re
+import uuid
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta
+from html.parser import HTMLParser
+from pathlib import Path
+from typing import Callable, Optional
+
+import pytest
+from sqlalchemy import select
+
+from app.constants import MANGA_DETAIL
+from app.routers.library_dashboard import LIBRARY_COVER
+from app.routers.manga_detail import MANGA_NOT_FOUND_MESSAGE, MANGA_VOLUME_CHAPTERS, VOLUME_NOT_FOUND_MESSAGE
+from models.models import AppSettings, Chapter, Manga, UserMangaHistory, Volume
+from tests.fixtures.web import STANDARD
+
+HTMX = {"HX-Request": "true"}
+UNKNOWN = "Unknown"
+_VOID_TAGS = {"area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "source", "track", "wbr"}
+
+
+@dataclass
+class Node:
+    tag: str
+    attrs: dict[str, str]
+    children: list["Node"] = field(default_factory=list)
+    parts: list[str] = field(default_factory=list)
+
+    @property
+    def text(self) -> str:
+        return " ".join("".join(self.parts).split())
+
+    def find_all(self, match: Callable[["Node"], bool]) -> list["Node"]:
+        found = []
+        for child in self.children:
+            if match(child):
+                found.append(child)
+            found.extend(child.find_all(match))
+        return found
+
+    def find(self, match: Callable[["Node"], bool]) -> "Node":
+        found = self.find_all(match)
+        assert found, "element not found"
+        return found[0]
+
+
+class _TreeParser(HTMLParser):
+    def __init__(self) -> None:
+        super().__init__()
+        self.root = Node("#root", {})
+        self._stack = [self.root]
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, Optional[str]]]) -> None:
+        node = Node(tag, {name: value or "" for name, value in attrs})
+        self._stack[-1].children.append(node)
+        if tag not in _VOID_TAGS:
+            self._stack.append(node)
+
+    def handle_endtag(self, tag: str) -> None:
+        for index in range(len(self._stack) - 1, 0, -1):
+            if self._stack[index].tag == tag:
+                del self._stack[index:]
+                return
+
+    def handle_data(self, data: str) -> None:
+        # Every open element collects the text of its descendants.
+        for node in self._stack:
+            node.parts.append(data)
+
+
+def parse(html: str) -> Node:
+    parser = _TreeParser()
+    parser.feed(html)
+    parser.close()
+    return parser.root
+
+
+def tag(name: str, **attrs: str) -> Callable[[Node], bool]:
+    return lambda node: node.tag == name and all(node.attrs.get(k.rstrip("_")) == v for k, v in attrs.items())
+
+
+def detail_url(manga_id: int) -> str:
+    return MANGA_DETAIL.format(manga_id=manga_id)
+
+
+def chapters_url(manga_id: int, volume_id: int) -> str:
+    return MANGA_VOLUME_CHAPTERS.format(manga_id=manga_id, volume_id=volume_id)
+
+
+@pytest.fixture
+def library_root(tmp_dir) -> Path:
+    root = tmp_dir / "library"
+    root.mkdir()
+    return root
+
+
+@pytest.fixture
+def settings_row(db_session_factory, library_root):
+    def write(**values) -> None:
+        with db_session_factory() as session:
+            session.merge(AppSettings(id=1, **{"library_root": str(library_root), **values}))
+            session.commit()
+
+    write()
+    return write
+
+
+@pytest.fixture
+def add_manga(db_session_factory, settings_row):
+    def add(volumes=(), chapters=(), **fields) -> int:
+        values = {
+            "mangadex_id": str(uuid.uuid4()),
+            "title": "Blue Sky",
+            "titles": {"en": "Blue Sky"},
+            "folder_name": "Blue Sky",
+            **fields,
+        }
+        with db_session_factory() as session:
+            manga = Manga(**values)
+            manga.volumes = [Volume(**volume) for volume in volumes]
+            manga.chapters = [
+                Chapter(**{"mangadex_chapter_id": str(uuid.uuid4()), **chapter}) for chapter in chapters
+            ]
+            session.add(manga)
+            session.commit()
+            return manga.id
+
+    return add
+
+
+def volume_ids(factory, manga_id: int) -> dict[str, int]:
+    with factory() as session:
+        return dict(session.execute(select(Volume.volume_label, Volume.id).where(Volume.manga_id == manga_id)).all())
+
+
+def file_states(factory, manga_id: int) -> dict[str, str]:
+    with factory() as session:
+        return dict(
+            session.execute(select(Volume.volume_label, Volume.file_state).where(Volume.manga_id == manga_id)).all()
+        )
+
+
+def history(factory) -> list[UserMangaHistory]:
+    with factory() as session:
+        rows = session.scalars(select(UserMangaHistory).order_by(UserMangaHistory.id)).all()
+        session.expunge_all()
+        return rows
+
+
+def volume_rows(page: Node) -> list[Node]:
+    return page.find_all(lambda node: node.tag == "li" and node.attrs.get("id", "").startswith("volume-"))
+
+
+def summary_of(row: Node) -> str:
+    return row.find(tag("summary")).text
+
+
+def dd_after(page: Node, label: str) -> str:
+    for block in page.find_all(lambda node: node.tag == "div" and any(c.tag == "dt" for c in node.children)):
+        terms = [child for child in block.children if child.tag == "dt"]
+        if terms and terms[0].text == label:
+            return block.find(tag("dd")).text
+    raise AssertionError(f"no {label!r} entry on the page")
+
+
+# Detail content
+
+
+def test_detail_shows_the_metadata(web_client, add_manga):
+    mangadex_id = str(uuid.uuid4())
+    manga_id = add_manga(
+        mangadex_id=mangadex_id,
+        mangadex_url=f"https://mangadex.org/title/{mangadex_id}/blue-sky",
+        titles={"en": "Blue Sky", "ja": "青い空", "ja-ro": "Aoi Sora"},
+        original_language="ja",
+        authors=["Ann Author"],
+        artists=[{"name": "Bob Artist"}, "Bob Artist"],
+        tags=["Comedy", "Drama"],
+        status="completed",
+        description="First line.\nSecond line.",
+    )
+    response = web_client().get(detail_url(manga_id))
+    assert response.status_code == 200
+    page = parse(response.text)
+
+    assert page.find(tag("h1")).text == "Blue Sky"
+    alternatives = page.find(lambda node: node.attrs.get("aria-label") == "Alternative titles")
+    assert [(item.attrs["lang"], item.text) for item in alternatives.find_all(tag("li"))] == [
+        ("ja", "青い空"),
+        ("ja-ro", "Aoi Sora"),
+    ]
+    assert dd_after(page, "Authors") == "Ann Author"
+    # A MangaDex object and the same plain name collapse into one entry.
+    assert dd_after(page, "Artists") == "Bob Artist"
+    assert dd_after(page, "Status") == "Completed"
+    tags = page.find(lambda node: node.attrs.get("aria-label") == "Tags")
+    assert [item.text for item in tags.find_all(tag("li"))] == ["Comedy", "Drama"]
+    assert "First line.\nSecond line." in response.text
+
+    cover = page.find(tag("img"))
+    assert cover.attrs["src"] == LIBRARY_COVER.format(manga_id=manga_id)
+    assert cover.attrs["alt"] == "Cover of Blue Sky"
+    link = page.find(lambda node: node.tag == "a" and node.text == "Open on MangaDex")
+    assert link.attrs["href"] == f"https://mangadex.org/title/{mangadex_id}/blue-sky"
+    assert set(link.attrs["rel"].split()) == {"noopener", "noreferrer"}
+
+
+def test_detail_shows_unknown_for_missing_people_and_flags_unmonitored(web_client, add_manga):
+    manga_id = add_manga(authors=[], artists=None, tags=[], monitored=False, status="hiatus")
+    page = parse(web_client().get(detail_url(manga_id)).text)
+    assert dd_after(page, "Authors") == "Unknown"
+    assert dd_after(page, "Artists") == "Unknown"
+    assert dd_after(page, "Status") == "Hiatus · Not monitored"
+    assert not page.find_all(lambda node: node.attrs.get("aria-label") == "Tags")
+
+
+@pytest.mark.parametrize("stored", [None, "javascript:alert(1)", "https://example.com/title/x"])
+def test_mangadex_link_is_built_from_the_id_unless_the_stored_url_is_on_mangadex(web_client, add_manga, stored):
+    mangadex_id = str(uuid.uuid4())
+    manga_id = add_manga(mangadex_id=mangadex_id, mangadex_url=stored)
+    response = web_client().get(detail_url(manga_id))
+    link = parse(response.text).find(lambda node: node.tag == "a" and node.text == "Open on MangaDex")
+    assert link.attrs["href"] == f"https://mangadex.org/title/{mangadex_id}"
+    assert "javascript:" not in response.text
+
+
+def test_detail_uses_the_custom_title_as_display_title(web_client, add_manga):
+    manga_id = add_manga(custom_title="My Own Title", titles={"en": "Blue Sky"})
+    page = parse(web_client().get(detail_url(manga_id)).text)
+    assert page.find(tag("h1")).text == "My Own Title"
+    assert page.find(tag("title")).text.startswith("My Own Title")
+    alternatives = page.find(lambda node: node.attrs.get("aria-label") == "Alternative titles")
+    assert [item.text for item in alternatives.find_all(tag("li"))] == ["Blue Sky"]
+
+
+def test_totals_count_volumes_and_chapters_in_the_preferred_language(web_client, add_manga, settings_row):
+    settings_row(preferred_language="fr")
+    manga_id = add_manga(
+        volumes=[
+            {"volume_label": "1", "sort_key": 1.0, "chapter_count": 2},
+            {"volume_label": UNKNOWN, "sort_key": float("inf"), "chapter_count": 1},
+        ],
+        chapters=[
+            {"chapter_number": "1", "volume_label": "1", "language": "fr"},
+            {"chapter_number": "2", "volume_label": "1", "language": "fr"},
+            {"chapter_number": "2", "volume_label": "1", "language": "en"},
+            {"chapter_number": "3", "volume_label": UNKNOWN, "language": None},
+        ],
+    )
+    page = parse(web_client().get(detail_url(manga_id)).text)
+    assert dd_after(page, "Volumes and chapters") == "2 volumes, 3 chapters in fr"
+
+
+def test_totals_use_singular_wording_for_one(web_client, add_manga):
+    manga_id = add_manga(
+        volumes=[{"volume_label": "1", "sort_key": 1.0, "chapter_count": 1}],
+        chapters=[{"chapter_number": "1", "volume_label": "1", "language": "en"}],
+    )
+    page = parse(web_client().get(detail_url(manga_id)).text)
+    assert dd_after(page, "Volumes and chapters") == "1 volume, 1 chapter in en"
+
+
+def test_volumes_are_listed_in_sort_key_order_with_their_details(web_client, add_manga, library_root):
+    (library_root / "Blue Sky").mkdir()
+    (library_root / "Blue Sky" / "Blue Sky Vol. 1.cbz").write_bytes(b"x")
+    manga_id = add_manga(
+        volumes=[
+            {"volume_label": UNKNOWN, "sort_key": float("inf"), "chapter_count": 1},
+            {"volume_label": "10", "sort_key": 10.0, "chapter_count": 0, "file_state": "queued"},
+            {"volume_label": "2.5", "sort_key": 2.5, "chapter_count": 1,
+             "earliest_chapter_at": datetime(2021, 3, 4), "latest_chapter_at": datetime(2021, 3, 4, 18)},
+            {"volume_label": "1", "sort_key": 1.0, "chapter_count": 3,
+             "earliest_chapter_at": datetime(2020, 1, 2), "latest_chapter_at": datetime(2020, 5, 6),
+             "file_path": "Blue Sky/Blue Sky Vol. 1.cbz", "file_format": "cbz", "file_state": "downloaded"},
+        ],
+    )
+    page = parse(web_client().get(detail_url(manga_id)).text)
+    rows = volume_rows(page)
+    names = [row.find(lambda node: node.tag == "span" and "font-medium" in node.attrs.get("class", "")).text
+             for row in rows]
+    assert names == ["Volume 1", "Volume 2.5", "Volume 10", "Unknown volume"]
+
+    first = rows[0].find(tag("summary"))
+    assert "3 chapters" in first.text
+    assert [time.attrs["datetime"] for time in first.find_all(tag("time"))] == ["2020-01-02", "2020-05-06"]
+    assert "2020-01-02 to 2020-05-06" in first.text
+    assert "Downloaded" in first.text and "CBZ" in first.text
+
+    # Chapters published on the same day show one date, not a range.
+    second = rows[1].find(tag("summary"))
+    assert re.search(r"\b1 chapter\b(?!s)", second.text)
+    assert [time.attrs["datetime"] for time in second.find_all(tag("time"))] == ["2021-03-04"]
+    assert "Missing" in second.text
+
+    assert "0 chapters" in summary_of(rows[2]) and "Queued" in summary_of(rows[2])
+    assert not rows[3].find(tag("summary")).find_all(tag("time"))
+
+
+def test_detail_without_volumes_says_none_are_available(web_client, add_manga):
+    page = parse(web_client().get(detail_url(add_manga())).text)
+    assert volume_rows(page) == []
+    assert "No volumes are available yet in en." in page.text
+
+
+# Chapter expansion
+
+
+def test_each_volume_expands_through_htmx_with_a_plain_link_fallback(web_client, add_manga, db_session_factory):
+    manga_id = add_manga(volumes=[{"volume_label": "1", "sort_key": 1.0}])
+    volume_id = volume_ids(db_session_factory, manga_id)["1"]
+    page = parse(web_client().get(detail_url(manga_id)).text)
+    row = page.find(tag("li", id=f"volume-{volume_id}"))
+    details = row.find(tag("details"))
+    url = chapters_url(manga_id, volume_id)
+    assert details.attrs["hx-get"] == url
+    assert details.attrs["hx-trigger"] == "toggle once"
+    target = details.attrs["hx-target"]
+    assert target == f"#volume-{volume_id}-chapters"
+    container = row.find(tag("div", id=target[1:]))
+    assert container.find(tag("a")).attrs["href"] == url
+
+
+def test_expanded_volume_lists_its_chapters_in_reading_order(web_client, add_manga, db_session_factory):
+    manga_id = add_manga(
+        volumes=[{"volume_label": "1", "sort_key": 1.0}, {"volume_label": "2", "sort_key": 2.0}],
+        chapters=[
+            {"chapter_number": "10", "title": "Ten", "volume_label": "1", "language": "en",
+             "publish_date": datetime(2020, 3, 1, 9, 30)},
+            {"chapter_number": "2", "title": "Two", "volume_label": "1", "language": "en",
+             "publish_date": datetime(2020, 1, 1)},
+            {"chapter_number": "2.5", "title": None, "volume_label": "1", "language": None},
+            {"chapter_number": "3", "title": "Other volume", "volume_label": "2", "language": "en"},
+            {"chapter_number": "4", "title": "Other language", "volume_label": "1", "language": "fr"},
+        ],
+    )
+    volume_id = volume_ids(db_session_factory, manga_id)["1"]
+    response = web_client().get(chapters_url(manga_id, volume_id), headers=HTMX)
+    assert response.status_code == 200
+    assert "<html" not in response.text
+    items = parse(response.text).find(tag("ol")).find_all(tag("li"))
+    texts = [item.find(tag("span")).text for item in items]
+    assert texts == ["Chapter 2: Two", "Chapter 2.5", "Chapter 10: Ten"]
+    dates = [[time.attrs["datetime"] for time in item.find_all(tag("time"))] for item in items]
+    assert dates == [["2020-01-01"], [], ["2020-03-01"]]
+    assert items[2].find(tag("time")).text == "2020-03-01"
+
+
+def test_chapters_without_a_number_are_shown_as_oneshot(web_client, add_manga, db_session_factory):
+    manga_id = add_manga(
+        volumes=[{"volume_label": UNKNOWN, "sort_key": float("inf")}],
+        chapters=[
+            {"chapter_number": None, "title": "Special", "volume_label": UNKNOWN, "language": "en"},
+            {"chapter_number": "1", "title": None, "volume_label": UNKNOWN, "language": "en"},
+        ],
+    )
+    volume_id = volume_ids(db_session_factory, manga_id)[UNKNOWN]
+    response = web_client().get(chapters_url(manga_id, volume_id), headers=HTMX)
+    texts = [item.find(tag("span")).text for item in parse(response.text).find(tag("ol")).find_all(tag("li"))]
+    assert texts == ["Chapter 1", "Oneshot: Special"]
+
+
+def test_expanding_a_volume_without_chapters_says_so(web_client, add_manga, db_session_factory):
+    manga_id = add_manga(volumes=[{"volume_label": "1", "sort_key": 1.0}])
+    volume_id = volume_ids(db_session_factory, manga_id)["1"]
+    response = web_client().get(chapters_url(manga_id, volume_id), headers=HTMX)
+    assert response.status_code == 200
+    assert "No chapters are listed for this volume." in response.text
+
+
+def test_chapter_list_without_htmx_is_a_full_page(web_client, add_manga, db_session_factory):
+    manga_id = add_manga(
+        volumes=[{"volume_label": UNKNOWN, "sort_key": float("inf")}],
+        chapters=[{"chapter_number": "7", "title": "Seven", "volume_label": UNKNOWN, "language": "en"}],
+    )
+    volume_id = volume_ids(db_session_factory, manga_id)[UNKNOWN]
+    response = web_client().get(chapters_url(manga_id, volume_id))
+    assert response.status_code == 200
+    page = parse(response.text)
+    assert page.find(tag("html"))
+    assert page.find(tag("h1")).text == "Blue Sky: Unknown volume"
+    assert "Chapter 7: Seven" in page.text
+    back = page.find(lambda node: node.tag == "a" and node.text.startswith("Back to"))
+    assert back.attrs["href"] == detail_url(manga_id)
+
+
+# View history
+
+
+def test_opening_the_page_records_the_view(web_client, add_manga, db_session_factory):
+    manga_id = add_manga()
+    client = web_client(STANDARD)
+    before = datetime.utcnow()
+    assert client.get(detail_url(manga_id)).status_code == 200
+    after = datetime.utcnow()
+    rows = history(db_session_factory)
+    assert [(row.user_id, row.manga_id) for row in rows] == [(client.user.id, manga_id)]
+    assert before - timedelta(seconds=1) <= rows[0].viewed_at <= after + timedelta(seconds=1)
+
+
+def test_a_repeat_view_updates_the_view_time(web_client, add_manga, db_session_factory):
+    manga_id = add_manga()
+    client = web_client()
+    client.get(detail_url(manga_id))
+    old = datetime(2000, 1, 1)
+    with db_session_factory() as session:
+        session.scalars(select(UserMangaHistory)).one().viewed_at = old
+        session.commit()
+    client.get(detail_url(manga_id))
+    rows = history(db_session_factory)
+    assert len(rows) == 1
+    assert rows[0].viewed_at > old + timedelta(days=365)
+
+
+def test_views_are_kept_per_user_and_per_manga(web_client, add_manga, db_session_factory):
+    first = add_manga()
+    second = add_manga(title="Red Sea", titles={"en": "Red Sea"}, folder_name="Red Sea")
+    admin = web_client()
+    reader = web_client(STANDARD)
+    admin.get(detail_url(first))
+    reader.get(detail_url(first))
+    reader.get(detail_url(second))
+    assert sorted((row.user_id, row.manga_id) for row in history(db_session_factory)) == sorted(
+        [(admin.user.id, first), (reader.user.id, first), (reader.user.id, second)]
+    )
+
+
+def test_expanding_a_volume_or_a_missing_manga_records_no_view(web_client, add_manga, db_session_factory):
+    manga_id = add_manga(volumes=[{"volume_label": "1", "sort_key": 1.0}])
+    volume_id = volume_ids(db_session_factory, manga_id)["1"]
+    client = web_client()
+    client.get(chapters_url(manga_id, volume_id), headers=HTMX)
+    client.get(detail_url(manga_id + 1000))
+    assert history(db_session_factory) == []
+
+
+def test_anonymous_request_is_turned_away_without_recording(web_client, add_manga, db_session_factory):
+    manga_id = add_manga()
+    web_client()  # A user must exist, or the gate sends everyone to first-run setup.
+    anonymous = web_client(None)
+    response = anonymous.get(detail_url(manga_id), follow_redirects=False)
+    assert response.status_code == 303
+    assert response.headers["location"] == "/sign-in"
+    assert history(db_session_factory) == []
+
+
+# File-not-found refresh
+
+
+def test_volumes_whose_file_is_gone_are_marked_file_not_found(web_client, add_manga, library_root, db_session_factory):
+    folder = library_root / "Blue Sky"
+    folder.mkdir()
+    (folder / "Blue Sky Vol. 1.epub").write_bytes(b"x")
+    manga_id = add_manga(
+        volumes=[
+            {"volume_label": "1", "sort_key": 1.0, "file_path": "Blue Sky/Blue Sky Vol. 1.epub",
+             "file_format": "epub", "file_state": "downloaded"},
+            {"volume_label": "2", "sort_key": 2.0, "file_path": "Blue Sky/Blue Sky Vol. 2.epub",
+             "file_format": "epub", "file_state": "downloaded"},
+            {"volume_label": UNKNOWN, "sort_key": float("inf"), "file_path": "Blue Sky/Blue Sky Vol. None.epub",
+             "file_format": "epub", "file_state": "downloaded"},
+        ],
+    )
+    page = parse(web_client().get(detail_url(manga_id)).text)
+    assert file_states(db_session_factory, manga_id) == {
+        "1": "downloaded",
+        "2": "file-not-found",
+        UNKNOWN: "file-not-found",
+    }
+    # The page shows the refreshed states, not the ones read before the check.
+    states = [summary_of(row) for row in volume_rows(page)]
+    assert "Downloaded" in states[0] and "File not found" not in states[0]
+    assert "File not found" in states[1] and "File not found" in states[2]
+
+
+def test_volumes_without_a_downloaded_file_are_left_alone(web_client, add_manga, db_session_factory):
+    manga_id = add_manga(
+        volumes=[
+            {"volume_label": "1", "sort_key": 1.0, "file_state": "missing"},
+            {"volume_label": "2", "sort_key": 2.0, "file_state": "queued"},
+            {"volume_label": "3", "sort_key": 3.0, "file_state": "file-not-found",
+             "file_path": "Blue Sky/Blue Sky Vol. 3.epub"},
+        ],
+    )
+    web_client().get(detail_url(manga_id))
+    assert file_states(db_session_factory, manga_id) == {"1": "missing", "2": "queued", "3": "file-not-found"}
+
+
+def test_a_stored_path_outside_the_library_root_counts_as_not_found(
+    web_client, add_manga, library_root, db_session_factory
+):
+    # The file exists, so only the refusal to look outside the Library_Root can mark it.
+    (library_root.parent / "Outside.epub").write_bytes(b"x")
+    manga_id = add_manga(
+        volumes=[{"volume_label": "1", "sort_key": 1.0, "file_path": "../Outside.epub",
+                  "file_format": "epub", "file_state": "downloaded"}],
+    )
+    assert web_client().get(detail_url(manga_id)).status_code == 200
+    assert file_states(db_session_factory, manga_id) == {"1": "file-not-found"}
+
+
+def test_states_are_left_unchanged_while_the_library_root_is_unset(
+    web_client, add_manga, settings_row, db_session_factory
+):
+    manga_id = add_manga(
+        volumes=[{"volume_label": "1", "sort_key": 1.0, "file_path": "Blue Sky/Blue Sky Vol. 1.epub",
+                  "file_format": "epub", "file_state": "downloaded"}],
+    )
+    settings_row(library_root="")
+    assert web_client().get(detail_url(manga_id)).status_code == 200
+    assert file_states(db_session_factory, manga_id) == {"1": "downloaded"}
+
+
+def test_only_the_viewed_manga_is_refreshed(web_client, add_manga, db_session_factory):
+    downloaded = {"sort_key": 1.0, "volume_label": "1", "file_format": "epub", "file_state": "downloaded"}
+    viewed = add_manga(volumes=[{**downloaded, "file_path": "Blue Sky/Blue Sky Vol. 1.epub"}])
+    other = add_manga(
+        title="Red Sea", titles={"en": "Red Sea"}, folder_name="Red Sea",
+        volumes=[{**downloaded, "file_path": "Red Sea/Red Sea Vol. 1.epub"}],
+    )
+    web_client().get(detail_url(viewed))
+    assert file_states(db_session_factory, viewed) == {"1": "file-not-found"}
+    assert file_states(db_session_factory, other) == {"1": "downloaded"}
+
+
+# 404
+
+
+def test_unknown_manga_gives_the_404_error_page(web_client):
+    response = web_client().get(detail_url(424242))
+    assert response.status_code == 404
+    assert "<html" in response.text
+    assert MANGA_NOT_FOUND_MESSAGE in response.text
+
+
+def test_unknown_manga_over_htmx_gives_a_404_notification(web_client):
+    response = web_client().get(detail_url(424242), headers=HTMX)
+    assert response.status_code == 404
+    assert "<html" not in response.text
+    assert MANGA_NOT_FOUND_MESSAGE in response.text
+
+
+def test_a_deleted_manga_gives_404(web_client, add_manga, db_session_factory):
+    manga_id = add_manga()
+    with db_session_factory() as session:
+        session.delete(session.get(Manga, manga_id))
+        session.commit()
+    assert web_client().get(detail_url(manga_id)).status_code == 404
+
+
+@pytest.mark.parametrize("headers", [{}, HTMX])
+def test_chapters_of_an_unknown_or_foreign_volume_give_404(web_client, add_manga, db_session_factory, headers):
+    first = add_manga(volumes=[{"volume_label": "1", "sort_key": 1.0}])
+    second = add_manga(title="Red Sea", titles={"en": "Red Sea"}, folder_name="Red Sea",
+                       volumes=[{"volume_label": "1", "sort_key": 1.0}])
+    own = volume_ids(db_session_factory, first)["1"]
+    foreign = volume_ids(db_session_factory, second)["1"]
+    client = web_client()
+
+    for url, message in (
+        (chapters_url(first, foreign), VOLUME_NOT_FOUND_MESSAGE),
+        (chapters_url(first, 999999), VOLUME_NOT_FOUND_MESSAGE),
+        (chapters_url(999999, own), MANGA_NOT_FOUND_MESSAGE),
+    ):
+        response = client.get(url, headers=headers)
+        assert response.status_code == 404, url
+        assert message in response.text

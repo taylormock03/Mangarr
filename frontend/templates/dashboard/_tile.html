@@ -1,0 +1,20 @@
+{#
+  Context: `tile` with `id`, `title`, `status`, `monitored`, `downloaded_volumes` and `total_volumes`;
+  `cover_url` is the cover route pattern.
+#}
+<li class="min-w-0">
+  <a href="{{ constants.MANGA_DETAIL.format(manga_id=tile.id) }}"
+     class="block rounded-md border border-slate-800 bg-slate-900 hover:bg-slate-800">
+    <img src="{{ cover_url.format(manga_id=tile.id) }}" alt="" loading="lazy" decoding="async"
+         class="cover rounded-md">
+    <div class="px-3 py-2">
+      <h2 class="text-sm font-semibold text-white">{{ tile.title }}</h2>
+      <p class="mt-2 text-sm text-slate-300">
+        {{ (tile.status or "unknown") | capitalize }}{% if not tile.monitored %} · Not monitored{% endif %}
+      </p>
+      <p class="text-sm text-slate-300">
+        {{ tile.downloaded_volumes }} / {{ tile.total_volumes }} volumes downloaded
+      </p>
+    </div>
+  </a>
+</li>

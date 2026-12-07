@@ -1,0 +1,59 @@
+{#
+  One Volume_Record row with its chapter expansion.
+  Context: `manga`, `volume`, `chapters_url`, `unknown_label`, `file_state_labels`, `format_labels`,
+  `enqueue_url`, `csrf_token`. Globals: `constants` is the app.constants module.
+#}
+{%- set name = "Unknown volume" if volume.volume_label == unknown_label else "Volume " ~ volume.volume_label -%}
+{%- set url = chapters_url.format(manga_id=manga.id, volume_id=volume.id) -%}
+<li id="volume-{{ volume.id }}" class="rounded-md border border-slate-800 bg-slate-900">
+  <details hx-get="{{ url }}" hx-trigger="toggle once" hx-target="#volume-{{ volume.id }}-chapters" hx-swap="innerHTML">
+    <summary class="flex cursor-pointer flex-wrap items-center justify-between gap-2 px-3 py-2">
+      <span class="font-medium text-white">{{ name }}</span>
+      <span class="flex flex-wrap gap-x-3 text-sm text-slate-300">
+        <span>{{ volume.chapter_count }} chapter{{ "" if volume.chapter_count == 1 else "s" }}</span>
+        {% if volume.earliest_chapter_at %}
+        <span>
+          <time datetime="{{ volume.earliest_chapter_at.date().isoformat() }}">{{ volume.earliest_chapter_at.strftime("%Y-%m-%d") }}</time>
+          {%- if volume.latest_chapter_at and volume.latest_chapter_at.date() != volume.earliest_chapter_at.date() %}
+          to <time datetime="{{ volume.latest_chapter_at.date().isoformat() }}">{{ volume.latest_chapter_at.strftime("%Y-%m-%d") }}</time>
+          {%- endif %}
+        </span>
+        {% endif %}
+        <span>{{ file_state_labels.get(volume.file_state, volume.file_state) }}</span>
+        {% if volume.file_format %}<span>{{ format_labels.get(volume.file_format, volume.file_format | upper) }}</span>{% endif %}
+      </span>
+    </summary>
+    <div class="border-t border-slate-800 px-3 py-2">
+      <div class="flex flex-wrap items-center gap-2">
+        <form method="post" action="{{ enqueue_url }}" hx-post="{{ enqueue_url }}" hx-swap="none"
+              hx-disabled-elt="find button" class="inline-block">
+          {% include "library_manage/_csrf.html" %}
+          <input type="hidden" name="scope" value="one">
+          <input type="hidden" name="volume_label" value="{{ volume.volume_label }}">
+          <button type="submit"
+                  class="rounded-md border border-slate-700 bg-slate-900 px-3 py-1 text-sm font-medium text-slate-100 hover:bg-slate-800 hover:text-white">
+            Download {{ name | lower if volume.volume_label == unknown_label else "volume" }}
+          </button>
+        </form>
+        {% if volume.file_path %}
+        {%- set delete_url = constants.MANAGE_DELETE_VOLUME_FILE.format(volume_id=volume.id) %}
+        {#- Posted without the confirmation field, so the response is the confirmation dialog. #}
+        <form method="post" action="{{ delete_url }}" hx-post="{{ delete_url }}"
+              hx-target="#volume-{{ volume.id }}-panel" hx-swap="innerHTML" hx-disabled-elt="find button"
+              class="inline-block">
+          {% include "library_manage/_csrf.html" %}
+          <button type="submit"
+                  class="rounded-md border border-red-700 bg-red-950 px-3 py-1 text-sm font-medium text-red-100 hover:bg-red-800">
+            Delete file
+          </button>
+        </form>
+        {% endif %}
+      </div>
+      <div id="volume-{{ volume.id }}-panel" class="mt-2" aria-live="polite"></div>
+      <div id="volume-{{ volume.id }}-chapters" class="mt-2">
+        {#- Replaced by the chapter list when htmx loads it; the link works without JavaScript. #}
+        <a href="{{ url }}" class="text-sm text-slate-300 underline hover:text-white">Show the chapters</a>
+      </div>
+    </div>
+  </details>
+</li>

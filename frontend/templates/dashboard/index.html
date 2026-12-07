@@ -1,0 +1,114 @@
+{#
+  Context: `query` (DashboardQuery), `tiles`, `total`, `library_size`, `page`, `page_count`,
+  `page_size`, `sorts`, `statuses`, `tags`, `library_url`, `cover_url`.
+#}
+{% extends "base.html" %}
+{% block title %}Library · Mangarr{% endblock %}
+{% block content %}
+<section aria-labelledby="library-heading">
+  <div class="flex flex-wrap items-center justify-between gap-3">
+    <h1 id="library-heading" class="text-2xl font-bold tracking-tight text-white">Library</h1>
+    <p class="text-sm text-slate-300">
+      {%- if query.filtered %}{{ total }} of {{ library_size }} manga{% else %}{{ total }} manga{% endif -%}
+    </p>
+  </div>
+
+  <form method="get" action="{{ library_url }}" role="search" aria-label="Sort and filter the Library"
+        class="mt-4 flex flex-wrap items-end gap-3 rounded-md border border-slate-800 bg-slate-900 p-3">
+    <div class="flex flex-col gap-1">
+      <label for="filter-q" class="text-sm font-medium text-slate-300">Title</label>
+      <input id="filter-q" type="search" name="q" value="{{ query.q }}" maxlength="200"
+             class="rounded-md border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-slate-100">
+    </div>
+    <div class="flex flex-col gap-1">
+      <label for="filter-status" class="text-sm font-medium text-slate-300">Status</label>
+      <select id="filter-status" name="status"
+              class="rounded-md border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-slate-100">
+        <option value="">Any status</option>
+        {% for value in statuses %}
+        <option value="{{ value }}"{% if query.status == value %} selected{% endif %}>{{ value | capitalize }}</option>
+        {% endfor %}
+      </select>
+    </div>
+    <div class="flex flex-col gap-1">
+      <label for="filter-monitored" class="text-sm font-medium text-slate-300">Monitored</label>
+      <select id="filter-monitored" name="monitored"
+              class="rounded-md border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-slate-100">
+        <option value="">Any</option>
+        <option value="yes"{% if query.monitored == "yes" %} selected{% endif %}>Monitored</option>
+        <option value="no"{% if query.monitored == "no" %} selected{% endif %}>Not monitored</option>
+      </select>
+    </div>
+    <div class="flex flex-col gap-1">
+      <label for="filter-tag" class="text-sm font-medium text-slate-300">Tag</label>
+      <select id="filter-tag" name="tag"
+              class="rounded-md border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-slate-100">
+        <option value="">Any tag</option>
+        {%- set ns = namespace(found=false) %}
+        {% for name in tags %}
+        {%- set selected = query.tag == name %}
+        {%- if selected %}{% set ns.found = true %}{% endif %}
+        <option value="{{ name }}"{% if selected %} selected{% endif %}>{{ name }}</option>
+        {% endfor %}
+        {#- Keep a tag from the URL selectable even when no manga carries it any more. #}
+        {% if query.tag and not ns.found %}
+        <option value="{{ query.tag }}" selected>{{ query.tag }}</option>
+        {% endif %}
+      </select>
+    </div>
+    <div class="flex flex-col gap-1">
+      <label for="filter-sort" class="text-sm font-medium text-slate-300">Sort by</label>
+      <select id="filter-sort" name="sort"
+              class="rounded-md border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-slate-100">
+        {% for value, label in sorts.items() %}
+        <option value="{{ value }}"{% if query.sort == value %} selected{% endif %}>{{ label }}</option>
+        {% endfor %}
+      </select>
+    </div>
+    <div class="flex flex-wrap items-center gap-2">
+      <button type="submit" class="rounded-md bg-brand-600 px-4 py-2 text-sm font-medium text-white hover:bg-brand-500">Apply</button>
+      {% if query.filtered %}
+      <a href="{{ query.url(status='', monitored='', tag='', q='') }}"
+         class="rounded-md px-3 py-2 text-sm font-medium text-slate-300 hover:bg-slate-800 hover:text-white">Clear filters</a>
+      {% endif %}
+    </div>
+  </form>
+
+  {% if tiles %}
+  <ul class="cover-grid mt-6" role="list">
+    {% for tile in tiles %}
+    {% include "dashboard/_tile.html" %}
+    {% endfor %}
+  </ul>
+
+  {% if page_count > 1 %}
+  <nav class="mt-8 flex flex-wrap items-center justify-between gap-3" aria-label="Library pages">
+    {% if page > 1 %}
+    <a href="{{ query.url(page=page - 1) }}" rel="prev"
+       class="rounded-md border border-slate-700 px-4 py-2 text-sm font-medium text-slate-300 hover:bg-slate-800 hover:text-white">Previous</a>
+    {% else %}
+    <span></span>
+    {% endif %}
+    <p class="text-sm text-slate-300">Page {{ page }} of {{ page_count }}</p>
+    {% if page < page_count %}
+    <a href="{{ query.url(page=page + 1) }}" rel="next"
+       class="rounded-md border border-slate-700 px-4 py-2 text-sm font-medium text-slate-300 hover:bg-slate-800 hover:text-white">Next</a>
+    {% else %}
+    <span></span>
+    {% endif %}
+  </nav>
+  {% endif %}
+
+  {% elif library_size == 0 %}
+  <div class="mx-auto max-w-xl py-12 text-center">
+    <p class="text-slate-300">Your Library is empty.</p>
+    <a href="{{ constants.SEARCH }}" class="mt-4 inline-block rounded-md bg-brand-600 px-4 py-2 text-sm font-medium text-white hover:bg-brand-500">Search MangaDex</a>
+  </div>
+  {% else %}
+  <div class="mx-auto max-w-xl py-12 text-center">
+    <p class="text-slate-300">No manga match these filters.</p>
+    <a href="{{ query.url(status='', monitored='', tag='', q='') }}" class="mt-4 inline-block rounded-md bg-brand-600 px-4 py-2 text-sm font-medium text-white hover:bg-brand-500">Clear filters</a>
+  </div>
+  {% endif %}
+</section>
+{% endblock %}

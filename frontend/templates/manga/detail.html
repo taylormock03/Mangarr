@@ -1,0 +1,159 @@
+{#
+  Context: `manga` (Manga), `title`, `alternative_titles` (language, title pairs), `authors`, `artists`,
+  `tags`, `mangadex_url`, `cover_url`, `volumes`, `volume_total`, `chapter_total`, `preferred_language`,
+  `chapters_url`, `unknown_label`, `file_state_labels`, `format_labels`, `format_choices`,
+  `default_format`, `target_format`, `custom_title_max`, `csrf_token`.
+  Globals: `constants` is the app.constants module.
+#}
+{% extends "base.html" %}
+{% block title %}{{ title }} · Mangarr{% endblock %}
+{% block content %}
+{%- set enqueue_url = constants.DOWNLOAD_ENQUEUE.format(manga_id=manga.id) -%}
+<article aria-labelledby="manga-heading">
+  <div class="flex flex-col gap-6 sm:flex-row">
+    <img src="{{ cover_url }}" alt="Cover of {{ title }}" decoding="async"
+         class="cover w-48 max-w-full shrink-0 self-start rounded-md">
+    <div class="min-w-0 flex-1">
+      <h1 id="manga-heading" class="break-words text-2xl font-bold tracking-tight text-white">{{ title }}</h1>
+      {% if alternative_titles %}
+      <ul class="mt-1 flex flex-wrap gap-x-3 gap-y-1 text-sm text-slate-400" aria-label="Alternative titles">
+        {% for language, alt in alternative_titles %}
+        <li class="break-words" lang="{{ language }}">{{ alt }}</li>
+        {% endfor %}
+      </ul>
+      {% endif %}
+      <dl class="mt-4 grid grid-cols-1 gap-x-6 gap-y-2 text-sm sm:grid-cols-2">
+        <div>
+          <dt class="font-medium text-slate-400">Status</dt>
+          <dd class="text-slate-100">{{ (manga.status or "unknown") | capitalize }}{% if not manga.monitored %} · Not monitored{% endif %}</dd>
+        </div>
+        <div>
+          <dt class="font-medium text-slate-400">Authors</dt>
+          <dd class="break-words text-slate-100">{{ authors | join(", ") if authors else "Unknown" }}</dd>
+        </div>
+        <div>
+          <dt class="font-medium text-slate-400">Artists</dt>
+          <dd class="break-words text-slate-100">{{ artists | join(", ") if artists else "Unknown" }}</dd>
+        </div>
+        <div>
+          <dt class="font-medium text-slate-400">Volumes and chapters</dt>
+          <dd class="text-slate-100">
+            {{ volume_total }} volume{{ "" if volume_total == 1 else "s" }},
+            {{ chapter_total }} chapter{{ "" if chapter_total == 1 else "s" }} in {{ preferred_language }}
+          </dd>
+        </div>
+        <div>
+          <dt class="font-medium text-slate-400">Format</dt>
+          <dd class="text-slate-100">
+            {{ format_labels.get(target_format, target_format | upper) }}{% if not manga.format_override %} (default){% endif %}
+          </dd>
+        </div>
+        {% if mangadex_url %}
+        <div>
+          <dt class="font-medium text-slate-400">MangaDex</dt>
+          <dd><a href="{{ mangadex_url }}" rel="noopener noreferrer" target="_blank"
+                 class="text-brand-500 underline hover:text-white">Open on MangaDex</a></dd>
+        </div>
+        {% endif %}
+      </dl>
+      {% if tags %}
+      <ul class="mt-4 flex flex-wrap gap-2" aria-label="Tags">
+        {% for tag in tags %}
+        <li class="rounded-md border border-slate-700 bg-slate-900 px-2 py-1 text-xs text-slate-300">{{ tag }}</li>
+        {% endfor %}
+      </ul>
+      {% endif %}
+      {% if manga.description %}
+      <p class="mt-4 whitespace-pre-line break-words text-sm text-slate-300">{{ manga.description }}</p>
+      {% endif %}
+    </div>
+  </div>
+
+  <section aria-labelledby="actions-heading" class="mt-6 rounded-md border border-slate-800 bg-slate-900 p-4">
+    <h2 id="actions-heading" class="text-lg font-semibold text-white">Actions</h2>
+    <div class="mt-3 flex flex-wrap items-center gap-2">
+      {#- Download responses carry an out-of-band notification, so nothing on the page is swapped. #}
+      {% for scope, label in (("missing", "Download missing"), ("all", "Download all"), ("convert", "Convert all")) %}
+      <form method="post" action="{{ enqueue_url }}" hx-post="{{ enqueue_url }}" hx-swap="none"
+            hx-disabled-elt="find button" class="inline-block">
+        {% include "library_manage/_csrf.html" %}
+        <input type="hidden" name="scope" value="{{ scope }}">
+        <button type="submit"
+                class="rounded-md border border-slate-700 bg-slate-900 px-3 py-2 text-sm font-medium text-slate-100 hover:bg-slate-800 hover:text-white">
+          {{ label }}
+        </button>
+      </form>
+      {% endfor %}
+      {% with manga_id = manga.id %}{% include "checks/check_now_button.html" %}{% endwith %}
+      {%- set delete_url = constants.MANAGE_DELETE_MANGA.format(manga_id=manga.id) %}
+      {#- Posted without the confirmation field, so the response is the confirmation dialog. #}
+      <form method="post" action="{{ delete_url }}" hx-post="{{ delete_url }}" hx-target="#manga-manage-panel"
+            hx-swap="innerHTML" hx-disabled-elt="find button" class="inline-block">
+        {% include "library_manage/_csrf.html" %}
+        <button type="submit"
+                class="rounded-md border border-red-700 bg-red-950 px-3 py-2 text-sm font-medium text-red-100 hover:bg-red-800">
+          Delete manga
+        </button>
+      </form>
+    </div>
+
+    <div class="mt-4 grid grid-cols-1 gap-4 md:grid-cols-2">
+      {%- set title_url = constants.MANAGE_CUSTOM_TITLE.format(manga_id=manga.id) %}
+      <form method="post" action="{{ title_url }}" hx-post="{{ title_url }}" hx-target="#manga-manage-panel"
+            hx-swap="innerHTML" hx-disabled-elt="find button" class="flex min-w-0 flex-col gap-2">
+        {% include "library_manage/_csrf.html" %}
+        <label for="custom-title-{{ manga.id }}" class="text-sm font-medium text-slate-300">Custom title</label>
+        <input id="custom-title-{{ manga.id }}" type="text" name="custom_title" value="{{ manga.custom_title or '' }}"
+               required maxlength="{{ custom_title_max }}"
+               class="w-full min-w-0 rounded-md border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-slate-100">
+        <div class="flex flex-wrap gap-2">
+          <button type="submit" name="action" value="save"
+                  class="rounded-md border border-slate-600 bg-slate-800 px-3 py-2 text-sm font-medium text-white hover:bg-slate-700">
+            Save title
+          </button>
+          {% if manga.custom_title %}
+          <button type="submit" name="action" value="clear" formnovalidate
+                  class="rounded-md border border-slate-700 bg-slate-900 px-3 py-2 text-sm font-medium text-slate-100 hover:bg-slate-800 hover:text-white">
+            Use the MangaDex title
+          </button>
+          {% endif %}
+        </div>
+      </form>
+      {%- set format_url = constants.MANAGE_FORMAT_OVERRIDE.format(manga_id=manga.id) %}
+      <form method="post" action="{{ format_url }}" hx-post="{{ format_url }}" hx-target="#manga-manage-panel"
+            hx-swap="innerHTML" hx-disabled-elt="find button" class="flex min-w-0 flex-col gap-2">
+        {% include "library_manage/_csrf.html" %}
+        <label for="format-override-{{ manga.id }}" class="text-sm font-medium text-slate-300">Ebook format</label>
+        <select id="format-override-{{ manga.id }}" name="format_override"
+                class="rounded-md border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-slate-100">
+          <option value=""{% if not manga.format_override %} selected{% endif %}>Default format ({{ format_labels.get(default_format, default_format | upper) }})</option>
+          {% for value in format_choices %}
+          <option value="{{ value }}"{% if manga.format_override == value %} selected{% endif %}>{{ format_labels[value] }}</option>
+          {% endfor %}
+        </select>
+        <div>
+          <button type="submit"
+                  class="rounded-md border border-slate-600 bg-slate-800 px-3 py-2 text-sm font-medium text-white hover:bg-slate-700">
+            Save format
+          </button>
+        </div>
+      </form>
+    </div>
+    {#- Management responses (confirmation dialogs, saved forms) are shown here. #}
+    <div id="manga-manage-panel" class="mt-4" aria-live="polite"></div>
+  </section>
+
+  <section aria-labelledby="volumes-heading" class="mt-6">
+    <h2 id="volumes-heading" class="text-lg font-semibold text-white">Volumes</h2>
+    {% if volumes %}
+    <ul class="mt-3 flex flex-col gap-2" role="list">
+      {% for volume in volumes %}
+      {% include "manga/_volume.html" %}
+      {% endfor %}
+    </ul>
+    {% else %}
+    <p class="mt-3 text-sm text-slate-300">No volumes are available yet in {{ preferred_language }}.</p>
+    {% endif %}
+  </section>
+</article>
+{% endblock %}

@@ -1,0 +1,635 @@
+"""Download_Job queue: row operations for the Web_App and the serial job runner for the Background_Worker.
+
+Every database step runs in its own short transaction, so no transaction is
+open while the Downloader or the Converter runs or while files are touched.
+"""
+from __future__ import annotations
+
+import asyncio
+import logging
+from datetime import datetime
+from pathlib import Path
+from typing import Any, Awaitable, Callable, Optional
+
+from sqlalchemy import select, text, update
+from sqlalchemy.orm import Session, sessionmaker
+
+from app.validators import is_uuid
+from config.paths import safe_join
+from models.models import DownloadJob, Manga, Volume
+from services.database_utils import read_settings_snapshot, run_write, session_scope
+from services.errors import ConflictError, ConversionError, DownloadError, NotFoundError
+from services.interfaces import CancelOutcome, DownloaderResult, DownloadScope, SettingsSnapshot
+from services.library_common import is_converted_format, target_format
+
+logger = logging.getLogger(__name__)
+
+SCOPE_ONE = "one"
+SCOPE_MISSING = "missing"
+SCOPE_ALL = "all"
+SCOPE_CONVERT = "convert"
+SCOPES = frozenset({SCOPE_ONE, SCOPE_MISSING, SCOPE_ALL, SCOPE_CONVERT})
+
+STATE_QUEUED = "queued"
+STATE_DOWNLOADING = "downloading"
+STATE_CONVERTING = "converting"
+STATE_COMPLETED = "completed"
+STATE_FAILED = "failed"
+STATE_CANCELLED = "cancelled"
+RUNNING_STATES = (STATE_DOWNLOADING, STATE_CONVERTING)
+ACTIVE_STATES = (STATE_QUEUED, *RUNNING_STATES)
+
+FILE_MISSING = "missing"
+FILE_QUEUED = "queued"
+FILE_DOWNLOADED = "downloaded"
+
+# Well inside the 10 seconds allowed between a cancel request and the subprocess ending.
+CANCEL_POLL_SECONDS = 2.0
+COVER_FORMATS = frozenset({"epub", "mobi", "azw3"})
+TIMEOUT_MESSAGE = "The Downloader ran longer than 120 minutes and was stopped."
+
+
+def _file_format(volume: Volume) -> str:
+    fmt = volume.file_format or Path(volume.file_path or "").suffix
+    return fmt.lower().lstrip(".")
+
+
+def _ordered(volumes: list[Volume]) -> list[Volume]:
+    return sorted(volumes, key=lambda v: (v.sort_key, v.volume_label))
+
+
+def _active_labels(session: Session, manga_id: int, exclude_job_id: Optional[int] = None) -> set[str]:
+    query = select(DownloadJob.volume_labels).where(
+        DownloadJob.manga_id == manga_id, DownloadJob.state.in_(ACTIVE_STATES)
+    )
+    if exclude_job_id is not None:
+        query = query.where(DownloadJob.id != exclude_job_id)
+    return {label for labels in session.scalars(query) for label in labels or ()}
+
+
+def _mark_volumes_queued(session: Session, manga_id: int, labels: list[str]) -> None:
+    session.execute(
+        update(Volume)
+        .where(Volume.manga_id == manga_id, Volume.volume_label.in_(labels))
+        .values(file_state=FILE_QUEUED)
+        .execution_options(synchronize_session=False)
+    )
+
+
+def _release_volumes(session: Session, job: DownloadJob) -> None:
+    """Give volumes left queued by a finished job back their file state."""
+    # A convert job never marks its volumes queued, since their files stay linked throughout.
+    if job.scope == SCOPE_CONVERT or not job.volume_labels:
+        return
+    volumes = session.scalars(
+        select(Volume).where(
+            Volume.manga_id == job.manga_id,
+            Volume.volume_label.in_(job.volume_labels),
+            Volume.file_state == FILE_QUEUED,
+        )
+    )
+    for volume in volumes:
+        volume.file_state = FILE_DOWNLOADED if volume.file_path else FILE_MISSING
+
+
+def _lock_manga(session: Session, manga_id: int) -> bool:
+    # A no-op write takes SQLite's write lock first, so the duplicate check and the
+    # insert that follow cannot interleave with another web worker doing the same.
+    result = session.execute(text("UPDATE manga SET monitored = monitored WHERE id = :id"), {"id": manga_id})
+    return result.rowcount == 1
+
+
+def _downloader_error(result: DownloaderResult) -> Optional[str]:
+    if result.timed_out:
+        return TIMEOUT_MESSAGE
+    if result.returncode == 0:
+        return None
+    if result.returncode is None:
+        return result.error_output or "The Downloader stopped without reporting an exit status."
+    return result.error_output or f"The Downloader exited with status {result.returncode}."
+
+
+class DownloadManager:
+    """Web side: ``enqueue``, ``cancel``, ``retry``. Worker side: ``claim_next_job``, ``run_job``, ``recover_on_startup``."""
+
+    def __init__(
+        self,
+        session_factory: Optional[sessionmaker] = None,
+        *,
+        cancel_poll_seconds: float = CANCEL_POLL_SECONDS,
+    ) -> None:
+        self._session_factory = session_factory
+        self._cancel_poll_seconds = cancel_poll_seconds
+        self._current_job_id: Optional[int] = None
+        self._cancel_seen = False
+        self._stop_current: Optional[Callable[[], None]] = None
+
+    @property
+    def current_job_id(self) -> Optional[int]:
+        return self._current_job_id
+
+    # --- Web_App side -------------------------------------------------------
+
+    async def enqueue(
+        self, manga_id: int, scope: DownloadScope, volume_label: Optional[str] = None
+    ) -> Optional[int]:
+        if scope not in SCOPES:
+            raise ValueError(f"unknown download scope {scope!r}")
+        if scope == SCOPE_ONE and not volume_label:
+            raise ValueError("a single-volume download needs a volume label")
+        return run_write(lambda s: self._enqueue_in(s, manga_id, scope, volume_label), self._session_factory)
+
+    def _enqueue_in(
+        self, session: Session, manga_id: int, scope: str, volume_label: Optional[str]
+    ) -> Optional[int]:
+        if not _lock_manga(session, manga_id):
+            raise NotFoundError(f"manga {manga_id} does not exist")
+        volumes = list(session.scalars(select(Volume).where(Volume.manga_id == manga_id)))
+        if scope == SCOPE_ONE:
+            candidates = [v for v in volumes if v.volume_label == volume_label]
+            if not candidates:
+                raise NotFoundError(f"manga {manga_id} has no volume {volume_label!r}")
+        elif scope == SCOPE_MISSING:
+            candidates = [v for v in volumes if v.file_state != FILE_DOWNLOADED]
+        elif scope == SCOPE_ALL:
+            candidates = volumes
+        else:
+            manga = session.get(Manga, manga_id)
+            target = target_format(manga, read_settings_snapshot(session))
+            candidates = [
+                v
+                for v in volumes
+                if v.file_path and v.file_state == FILE_DOWNLOADED and _file_format(v) != target
+            ]
+        busy = _active_labels(session, manga_id)
+        labels = [v.volume_label for v in _ordered(candidates) if v.volume_label not in busy]
+        if not labels:
+            return None
+        now = datetime.utcnow()
+        job = DownloadJob(
+            manga_id=manga_id,
+            scope=scope,
+            volume_labels=labels,
+            state=STATE_QUEUED,
+            cancel_requested=False,
+            created_at=now,
+            updated_at=now,
+        )
+        session.add(job)
+        if scope != SCOPE_CONVERT:
+            _mark_volumes_queued(session, manga_id, labels)
+        session.flush()
+        return job.id
+
+    async def cancel(self, job_id: int) -> CancelOutcome:
+        return run_write(lambda s: self._cancel_in(s, job_id), self._session_factory)
+
+    def _cancel_in(self, session: Session, job_id: int) -> CancelOutcome:
+        now = datetime.utcnow()
+        changed = session.execute(
+            update(DownloadJob)
+            .where(DownloadJob.id == job_id, DownloadJob.state == STATE_QUEUED)
+            .values(state=STATE_CANCELLED, updated_at=now)
+            .execution_options(synchronize_session=False)
+        ).rowcount
+        if changed == 1:
+            _release_volumes(session, session.get(DownloadJob, job_id))
+            return "cancelled"
+        # Zero rows: the worker already claimed the job, so ask it to stop the job instead.
+        flagged = session.execute(
+            update(DownloadJob)
+            .where(DownloadJob.id == job_id, DownloadJob.state.in_(RUNNING_STATES))
+            .values(cancel_requested=True, updated_at=now)
+            .execution_options(synchronize_session=False)
+        ).rowcount
+        if flagged == 1:
+            return "cancel_requested"
+        job = session.get(DownloadJob, job_id)
+        if job is None:
+            raise NotFoundError(f"download job {job_id} does not exist")
+        if job.state == STATE_CANCELLED:
+            return "cancelled"
+        raise ConflictError(f"download job {job_id} has already finished")
+
+    async def retry(self, job_id: int) -> None:
+        run_write(lambda s: self._retry_in(s, job_id), self._session_factory)
+
+    def _retry_in(self, session: Session, job_id: int) -> None:
+        now = datetime.utcnow()
+        # created_at moves to now so the retried job joins the back of the FIFO queue.
+        changed = session.execute(
+            update(DownloadJob)
+            .where(DownloadJob.id == job_id, DownloadJob.state == STATE_FAILED)
+            .values(
+                state=STATE_QUEUED,
+                error_message=None,
+                cancel_requested=False,
+                created_at=now,
+                updated_at=now,
+            )
+            .execution_options(synchronize_session=False)
+        ).rowcount
+        job = session.get(DownloadJob, job_id)
+        if job is None:
+            raise NotFoundError(f"download job {job_id} does not exist")
+        if changed != 1:
+            raise ConflictError(f"download job {job_id} is {job.state}; only failed jobs can be retried")
+        busy = _active_labels(session, job.manga_id, exclude_job_id=job_id)
+        labels = [label for label in job.volume_labels or () if label not in busy]
+        if job.volume_labels and not labels:
+            # Raising rolls the requeue back, so the job stays failed.
+            raise ConflictError(f"every volume of download job {job_id} is already queued in another job")
+        if labels != list(job.volume_labels or ()):
+            job.volume_labels = labels
+        if job.scope != SCOPE_CONVERT and labels:
+            _mark_volumes_queued(session, job.manga_id, labels)
+
+    # --- Background_Worker side --------------------------------------------
+
+    def claim_next_job(self, now: datetime) -> Optional[DownloadJob]:
+        """Move the oldest queued job to downloading and return it, or None when the queue is empty."""
+        oldest = (
+            select(DownloadJob.id)
+            .where(DownloadJob.state == STATE_QUEUED)
+            .order_by(DownloadJob.created_at, DownloadJob.id)
+            .limit(1)
+            .scalar_subquery()
+        )
+
+        def _claim(session: Session) -> Optional[DownloadJob]:
+            # One statement, so a second claimer racing on the same row changes zero rows.
+            job_id = session.execute(
+                update(DownloadJob)
+                .where(DownloadJob.id == oldest, DownloadJob.state == STATE_QUEUED)
+                .values(state=STATE_DOWNLOADING, updated_at=now)
+                .returning(DownloadJob.id)
+                .execution_options(synchronize_session=False)
+            ).scalar_one_or_none()
+            return None if job_id is None else session.get(DownloadJob, job_id)
+
+        return run_write(_claim, self._session_factory)
+
+    def recover_on_startup(self) -> int:
+        """Return every downloading or converting job to queued; such a job was interrupted."""
+        return run_write(
+            lambda s: s.execute(
+                update(DownloadJob)
+                .where(DownloadJob.state.in_(RUNNING_STATES))
+                .values(state=STATE_QUEUED, updated_at=datetime.utcnow())
+                .execution_options(synchronize_session=False)
+            ).rowcount,
+            self._session_factory,
+        )
+
+    def check_cancel(self) -> bool:
+        """Stop the running subprocess when the current job has been asked to cancel."""
+        job_id = self._current_job_id
+        if job_id is None:
+            return False
+        if self._cancel_seen or self._cancel_flag(job_id):
+            self._request_stop()
+            return True
+        return False
+
+    async def run_job(self, job: DownloadJob, ctx: Any) -> str:
+        """Run a claimed job to its end and return the state it was left in."""
+        self._current_job_id = job.id
+        self._cancel_seen = False
+        try:
+            loaded = self._load(job.id)
+            if loaded is None:
+                # The job went away with its manga while it waited.
+                return STATE_CANCELLED
+            job, manga, settings = loaded
+            if job.cancel_requested:
+                self._cancel_seen = True
+                return self._finish(job, STATE_CANCELLED, ctx)
+            if job.scope == SCOPE_CONVERT:
+                return await self._run_convert_job(job, manga, settings, ctx)
+            return await self._run_download_job(job, manga, settings, ctx)
+        except asyncio.CancelledError:
+            # The worker is stopping; the job runs again after the next start.
+            self._requeue(job.id, ctx)
+            raise
+        except Exception as exc:
+            logger.exception("Download job %s failed", job.id)
+            return self._finish(job, STATE_FAILED, ctx, str(exc) or exc.__class__.__name__)
+        finally:
+            self._current_job_id = None
+            self._stop_current = None
+
+    async def _run_download_job(
+        self, job: DownloadJob, manga: Manga, settings: SettingsSnapshot, ctx: Any
+    ) -> str:
+        if not is_uuid(manga.mangadex_id):
+            return self._finish(job, STATE_FAILED, ctx, "The stored MangaDex ID is not a valid UUID.")
+        error: Optional[str] = None
+        for volume_range in self._volume_ranges(job):
+            if self._cancel_seen or self._cancel_flag(job.id):
+                self._cancel_seen = True
+                break
+            try:
+                result = await self._watched(
+                    job.id, ctx, ctx.downloader.run(manga, settings, volume_range), ctx.downloader.terminate
+                )
+            except (DownloadError, ValueError, OSError) as exc:
+                error = str(exc) or exc.__class__.__name__
+                break
+            if self._cancel_seen:
+                break
+            if result.terminated and not result.timed_out:
+                # Stopped from outside without a cancel request, i.e. the worker is shutting down.
+                self._requeue(job.id, ctx)
+                return STATE_QUEUED
+            error = _downloader_error(result)
+            if error:
+                break
+        # Files finished before a cancel or a failure are still linked.
+        files = self._register(manga, job, ctx)
+        if self._cancel_seen:
+            return self._finish(job, STATE_CANCELLED, ctx)
+        if error:
+            return self._finish(job, STATE_FAILED, ctx, error)
+        if files is None:
+            return STATE_FAILED
+        root = settings.library_root
+        files = [path if path.is_absolute() else safe_join(root, path) for path in files]
+        target = target_format(manga, settings)
+        errors: list[str] = []
+        if is_converted_format(target):
+            self._set_state(job.id, STATE_CONVERTING, ctx)
+            for path in files:
+                if path.suffix.lower() != ".epub":
+                    continue
+                if self._cancel_seen or self._cancel_flag(job.id):
+                    self._cancel_seen = True
+                    break
+                converted = await self._convert_one(job, manga, settings, ctx, path, target, errors)
+                if converted is None and self._cancel_seen:
+                    break
+        elif target in COVER_FORMATS:
+            for path in files:
+                if path.suffix.lower() == "." + target and not self._cancel_seen:
+                    await self._embed_cover(job, manga, settings, ctx, path)
+        if self._cancel_seen:
+            return self._finish(job, STATE_CANCELLED, ctx)
+        if errors:
+            return self._finish(job, STATE_FAILED, ctx, "\n".join(errors))
+        return self._finish(job, STATE_COMPLETED, ctx)
+
+    async def _run_convert_job(
+        self, job: DownloadJob, manga: Manga, settings: SettingsSnapshot, ctx: Any
+    ) -> str:
+        self._set_state(job.id, STATE_CONVERTING, ctx)
+        target = target_format(manga, settings)
+        root = settings.library_root
+        with session_scope(self._session_factory) as session:
+            linked = [
+                (v.volume_label, v.file_path)
+                for v in _ordered(
+                    list(
+                        session.scalars(
+                            select(Volume).where(
+                                Volume.manga_id == manga.id,
+                                Volume.volume_label.in_(job.volume_labels or []),
+                                Volume.file_path.is_not(None),
+                            )
+                        )
+                    )
+                )
+                if _file_format(v) != target
+            ]
+        errors: list[str] = []
+        for label, file_path in linked:
+            if self._cancel_seen or self._cancel_flag(job.id):
+                self._cancel_seen = True
+                break
+            source = safe_join(root, file_path)
+            if not source.is_file():
+                errors.append(f"Vol. {label}: file not found")
+                continue
+            converted = await self._convert_one(job, manga, settings, ctx, source, target, errors, label)
+            if converted is None and self._cancel_seen:
+                break
+        if self._cancel_seen:
+            return self._finish(job, STATE_CANCELLED, ctx)
+        if errors:
+            return self._finish(job, STATE_FAILED, ctx, "\n".join(errors))
+        return self._finish(job, STATE_COMPLETED, ctx)
+
+    async def _convert_one(
+        self,
+        job: DownloadJob,
+        manga: Manga,
+        settings: SettingsSnapshot,
+        ctx: Any,
+        source: Path,
+        target: str,
+        errors: list[str],
+        label: Optional[str] = None,
+    ) -> Optional[Path]:
+        try:
+            converted = await self._watched(job.id, ctx, ctx.converter.convert(source, target))
+        except ConversionError as exc:
+            # The Converter keeps the source file, so its link stays as it was.
+            errors.append(f"Vol. {label}: {exc}" if label else str(exc) or source.name)
+            return None
+        if converted is None:
+            return None
+        self._link_converted(manga.id, settings.library_root, source, Path(converted), target)
+        if target in COVER_FORMATS:
+            await self._embed_cover(job, manga, settings, ctx, Path(converted))
+        return Path(converted)
+
+    async def _embed_cover(
+        self, job: DownloadJob, manga: Manga, settings: SettingsSnapshot, ctx: Any, file_path: Path
+    ) -> None:
+        cover = self._cover_path(manga, settings)
+        if cover is None:
+            return
+        try:
+            await self._watched(job.id, ctx, ctx.converter.embed_cover(file_path, cover))
+        except (ConversionError, OSError) as exc:
+            # A missing cover is not worth failing the job; the file stays usable.
+            logger.warning("Cover embedding failed for %s: %s", file_path.name, exc)
+
+    # --- helpers ------------------------------------------------------------
+
+    async def _watched(
+        self,
+        job_id: int,
+        ctx: Any,
+        work: Awaitable[Any],
+        stop: Optional[Callable[[], None]] = None,
+    ) -> Any:
+        """Await ``work`` while polling the cancel flag; return None when a cancel cut it short."""
+        task = asyncio.ensure_future(work)
+        self._stop_current = stop or task.cancel
+        watcher = asyncio.ensure_future(self._watch_cancel(job_id, ctx, task))
+        try:
+            # wait() rather than await, so a cancel of ``task`` by the watcher does not look like our own.
+            await asyncio.wait({task})
+        except asyncio.CancelledError:
+            if stop is not None:
+                stop()
+            task.cancel()
+            raise
+        finally:
+            watcher.cancel()
+            self._stop_current = None
+        if task.cancelled():
+            return None
+        return task.result()
+
+    async def _watch_cancel(self, job_id: int, ctx: Any, task: asyncio.Future) -> None:
+        while not task.done():
+            await self._sleep(ctx, self._cancel_poll_seconds)
+            if not task.done() and self._cancel_flag(job_id):
+                self._request_stop()
+                return
+
+    def _request_stop(self) -> None:
+        self._cancel_seen = True
+        if self._stop_current is not None:
+            self._stop_current()
+
+    @staticmethod
+    async def _sleep(ctx: Any, seconds: float) -> None:
+        clock = getattr(ctx, "clock", None)
+        if clock is not None and hasattr(clock, "asleep"):
+            await clock.asleep(seconds)
+        else:
+            await asyncio.sleep(seconds)
+
+    @staticmethod
+    def _now(ctx: Any) -> datetime:
+        clock = getattr(ctx, "clock", None)
+        return clock.now() if clock is not None and hasattr(clock, "now") else datetime.utcnow()
+
+    def _cancel_flag(self, job_id: int) -> bool:
+        with session_scope(self._session_factory) as session:
+            return bool(
+                session.scalar(select(DownloadJob.cancel_requested).where(DownloadJob.id == job_id))
+            )
+
+    def _load(self, job_id: int) -> Optional[tuple[DownloadJob, Manga, SettingsSnapshot]]:
+        with session_scope(self._session_factory) as session:
+            job = session.get(DownloadJob, job_id)
+            if job is None:
+                return None
+            manga = session.get(Manga, job.manga_id)
+            if manga is None:
+                return None
+            return job, manga, read_settings_snapshot(session)
+
+    def _volume_ranges(self, job: DownloadJob) -> list[Optional[tuple[str, str]]]:
+        """Split the job's volumes into contiguous runs; None asks for every volume."""
+        wanted = set(job.volume_labels or ())
+        with session_scope(self._session_factory) as session:
+            labels = [
+                v.volume_label
+                for v in _ordered(list(session.scalars(select(Volume).where(Volume.manga_id == job.manga_id))))
+            ]
+        if labels and set(labels) <= wanted:
+            return [None]
+        ranges: list[Optional[tuple[str, str]]] = []
+        start: Optional[str] = None
+        previous: Optional[str] = None
+        for label in labels:
+            if label in wanted:
+                start = start or label
+                previous = label
+            elif start is not None:
+                ranges.append((start, previous))
+                start = None
+        if start is not None:
+            ranges.append((start, previous))
+        return ranges
+
+    def _register(self, manga: Manga, job: DownloadJob, ctx: Any) -> Optional[list[Path]]:
+        """Link downloaded files; None when registration failed and the job is already marked."""
+        try:
+            files = list(ctx.file_registrar.register_files(manga, job))
+        except Exception as exc:
+            logger.exception("File registration failed for download job %s", job.id)
+            self._finish(job, STATE_FAILED, ctx, f"File registration failed: {exc}")
+            return None
+        # The registrar may record its own failure on the job instead of raising.
+        with session_scope(self._session_factory) as session:
+            state = session.scalar(select(DownloadJob.state).where(DownloadJob.id == job.id))
+        if state == STATE_FAILED:
+            return None
+        return files
+
+    def _link_converted(self, manga_id: int, root: str, source: Path, converted: Path, fmt: str) -> None:
+        source = source.resolve()
+        relative = converted.resolve().relative_to(Path(root).resolve()).as_posix()
+
+        def _link(session: Session) -> None:
+            volumes = session.scalars(
+                select(Volume).where(Volume.manga_id == manga_id, Volume.file_path.is_not(None))
+            )
+            for volume in volumes:
+                try:
+                    linked = safe_join(root, volume.file_path)
+                except ValueError:
+                    continue
+                if linked == source:
+                    volume.file_path = relative
+                    volume.file_format = fmt
+                    volume.file_state = FILE_DOWNLOADED
+
+        run_write(_link, self._session_factory)
+
+    @staticmethod
+    def _cover_path(manga: Manga, settings: SettingsSnapshot) -> Optional[Path]:
+        if not manga.cover_path:
+            return None
+        cover = Path(manga.cover_path)
+        if not cover.is_absolute():
+            try:
+                cover = safe_join(settings.library_root, cover)
+            except ValueError:
+                return None
+        return cover if cover.is_file() else None
+
+    def _set_state(self, job_id: int, state: str, ctx: Any) -> None:
+        now = self._now(ctx)
+        run_write(
+            lambda s: s.execute(
+                update(DownloadJob)
+                .where(DownloadJob.id == job_id)
+                .values(state=state, updated_at=now)
+                .execution_options(synchronize_session=False)
+            ),
+            self._session_factory,
+        )
+
+    def _requeue(self, job_id: int, ctx: Any) -> None:
+        now = self._now(ctx)
+        run_write(
+            lambda s: s.execute(
+                update(DownloadJob)
+                .where(DownloadJob.id == job_id, DownloadJob.state.in_(RUNNING_STATES))
+                .values(state=STATE_QUEUED, updated_at=now)
+                .execution_options(synchronize_session=False)
+            ),
+            self._session_factory,
+        )
+
+    def _finish(self, job: DownloadJob, state: str, ctx: Any, error: Optional[str] = None) -> str:
+        now = self._now(ctx)
+
+        def _write(session: Session) -> None:
+            session.execute(
+                update(DownloadJob)
+                .where(DownloadJob.id == job.id)
+                .values(state=state, error_message=error, updated_at=now)
+                .execution_options(synchronize_session=False)
+            )
+            _release_volumes(session, job)
+
+        run_write(_write, self._session_factory)
+        job.state = state
+        job.error_message = error
+        return state

@@ -1,0 +1,39 @@
+{#
+  Context: `active_jobs`, `finished_jobs` (row dicts from app.routers.activity), `polling`, `jobs_url`,
+  `refresh_seconds`, `jobs_changed_event`, `activity_worker_status`, optional `status_oob`, optional `csrf_token`.
+  The wrapper is replaced on every refresh, so each response decides whether polling continues.
+  It always listens for the event the download actions send, so a cancel or retry shows at once.
+#}
+<div id="activity-jobs"
+     hx-get="{{ jobs_url }}"
+     hx-trigger="{% if polling %}every {{ refresh_seconds }}s, {% endif %}{{ jobs_changed_event }} from:body"
+     hx-swap="outerHTML"
+     class="flex flex-col gap-6">
+  <section aria-labelledby="active-jobs-heading">
+    <h2 id="active-jobs-heading" class="text-lg font-semibold text-white">Queue</h2>
+    {%- if active_jobs %}
+    <ul class="mt-3 divide-y divide-slate-800 rounded-md border border-slate-800 bg-slate-900">
+      {%- for job in active_jobs %}
+      {% include "activity/_job.html" %}
+      {%- endfor %}
+    </ul>
+    {%- else %}
+    <p class="mt-3 text-sm text-slate-400">No downloads are queued or running.</p>
+    {%- endif %}
+  </section>
+  <section aria-labelledby="finished-jobs-heading">
+    <h2 id="finished-jobs-heading" class="text-lg font-semibold text-white">Recent</h2>
+    {%- if finished_jobs %}
+    <ul class="mt-3 divide-y divide-slate-800 rounded-md border border-slate-800 bg-slate-900">
+      {%- for job in finished_jobs %}
+      {% include "activity/_job.html" %}
+      {%- endfor %}
+    </ul>
+    {%- else %}
+    <p class="mt-3 text-sm text-slate-400">No finished downloads yet.</p>
+    {%- endif %}
+  </section>
+</div>
+{%- if status_oob is defined and status_oob %}
+{% include "activity/_worker_status.html" %}
+{%- endif %}

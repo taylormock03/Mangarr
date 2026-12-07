@@ -1,0 +1,617 @@
+"""Download queue, Downloader runner and conversion wiring, against a temporary database."""
+import signal
+from datetime import datetime
+from pathlib import Path
+
+import pytest
+from sqlalchemy import select
+
+from models.models import AppSettings, DownloadJob, Manga, Volume
+from services.database_utils import session_scope
+from services.download_manager import TIMEOUT_MESSAGE, DownloadManager
+from services.downloader_runner import DOWNLOAD_TIMEOUT_SECONDS, DownloaderRunner
+from services.errors import ConflictError, ConversionError, DownloadError, NotFoundError
+from services.interfaces import DownloaderResult, WorkerContext
+from services.library_common import volume_sort_key
+from tests.fakes import (
+    FakeClock,
+    FakeConverterRunner,
+    FakeDownloaderRunner,
+    FakeFileRegistrar,
+    make_settings,
+)
+
+MANGADEX_ID = "0aea9f43-d4a9-4bf7-bebc-550a512f9b95"
+FOLDER = "Blue Sky"
+
+
+@pytest.fixture
+def library(tmp_dir):
+    root = tmp_dir / "library"
+    root.mkdir()
+    return root
+
+
+def _seed(factory, library, volumes, *, default_format="epub", format_override=None,
+          mangadex_id=MANGADEX_ID, cover=False):
+    """Insert App_Settings and one manga; ``volumes`` maps label -> (file_state, file name or None)."""
+    folder = library / FOLDER
+    folder.mkdir(exist_ok=True)
+    with session_scope(factory) as session:
+        session.add(AppSettings(id=1, library_root=str(library), default_format=default_format))
+        manga = Manga(
+            mangadex_id=mangadex_id,
+            title=FOLDER,
+            titles={"en": FOLDER},
+            folder_name=FOLDER,
+            format_override=format_override,
+        )
+        if cover:
+            (folder / "cover.jpg").write_bytes(b"jpeg")
+            manga.cover_path = f"{FOLDER}/cover.jpg"
+        session.add(manga)
+        session.flush()
+        for label, (state, file_name) in volumes.items():
+            if file_name:
+                (folder / file_name).write_bytes(b"book")
+            session.add(
+                Volume(
+                    manga_id=manga.id,
+                    volume_label=label,
+                    sort_key=volume_sort_key(label),
+                    file_state=state,
+                    file_path=f"{FOLDER}/{file_name}" if file_name else None,
+                    file_format=Path(file_name).suffix.lstrip(".") if file_name else None,
+                )
+            )
+        return manga.id
+
+
+def _volumes(factory, manga_id):
+    with session_scope(factory) as session:
+        rows = session.scalars(select(Volume).where(Volume.manga_id == manga_id))
+        return {v.volume_label: (v.file_state, v.file_path, v.file_format) for v in rows}
+
+
+def _job(factory, job_id):
+    with session_scope(factory) as session:
+        return session.get(DownloadJob, job_id)
+
+
+def _job_count(factory):
+    with session_scope(factory) as session:
+        return len(list(session.scalars(select(DownloadJob.id))))
+
+
+def _set_job(factory, job_id, **values):
+    with session_scope(factory) as session:
+        job = session.get(DownloadJob, job_id)
+        for name, value in values.items():
+            setattr(job, name, value)
+
+
+def _context(manager, *, downloader=None, converter=None, registrar=None, clock=None):
+    return WorkerContext(
+        config=None,
+        mangadex_client=None,
+        download_manager=manager,
+        downloader=downloader or FakeDownloaderRunner(),
+        converter=converter or FakeConverterRunner(),
+        file_registrar=registrar or FakeFileRegistrar(),
+        update_checker=None,
+        scheduler=None,
+        clock=clock,
+    )
+
+
+async def _run_next(manager, ctx):
+    job = manager.claim_next_job(datetime.utcnow())
+    assert job is not None
+    return job.id, await manager.run_job(job, ctx)
+
+
+class LinkingRegistrar(FakeFileRegistrar):
+    """Links the given files to their volumes, as the real registrar does after a download."""
+
+    def __init__(self, factory, library, files):
+        super().__init__()
+        self._factory = factory
+        self._library = library
+        # label -> file name inside the manga folder
+        self._files = files
+
+    def register_files(self, manga, job=None):
+        super().register_files(manga, job)
+        with session_scope(self._factory) as session:
+            for label, name in self._files.items():
+                volume = session.scalar(
+                    select(Volume).where(Volume.manga_id == manga.id, Volume.volume_label == label)
+                )
+                volume.file_path = f"{FOLDER}/{name}"
+                volume.file_format = Path(name).suffix.lstrip(".")
+                volume.file_state = "downloaded"
+        return [(self._library / FOLDER / name).resolve() for name in self._files.values()]
+
+
+class StateProbeConverter(FakeConverterRunner):
+    """Records the job state seen at each conversion, to show the job moved to converting."""
+
+    def __init__(self, factory):
+        super().__init__()
+        self._factory = factory
+        self.states_seen = []
+
+    async def convert(self, epub_path, target_format):
+        with session_scope(self._factory) as session:
+            self.states_seen.extend(session.scalars(select(DownloadJob.state)))
+        return await super().convert(epub_path, target_format)
+
+
+def _write_epubs(library, names):
+    def on_run(manga, settings, volume_range):
+        for name in names:
+            (library / FOLDER / name).write_bytes(b"epub")
+    return on_run
+
+
+MIXED_VOLUMES = {
+    "1": ("missing", None),
+    "2": ("downloaded", f"{FOLDER} Vol. 2.epub"),
+    "3": ("file-not-found", None),
+    "Unknown": ("missing", None),
+}
+
+
+# --- Enqueue scopes ------------------------------------------------------------
+
+
+async def test_enqueue_one_queues_only_that_volume(db_session_factory, library):
+    manga_id = _seed(db_session_factory, library, MIXED_VOLUMES)
+    manager = DownloadManager(db_session_factory)
+
+    job_id = await manager.enqueue(manga_id, "one", "Unknown")
+
+    job = _job(db_session_factory, job_id)
+    assert (job.scope, job.state, job.volume_labels) == ("one", "queued", ["Unknown"])
+    states = {label: row[0] for label, row in _volumes(db_session_factory, manga_id).items()}
+    assert states == {"1": "missing", "2": "downloaded", "3": "file-not-found", "Unknown": "queued"}
+
+
+async def test_enqueue_missing_queues_every_volume_without_a_downloaded_file(db_session_factory, library):
+    manga_id = _seed(db_session_factory, library, MIXED_VOLUMES)
+    manager = DownloadManager(db_session_factory)
+
+    job_id = await manager.enqueue(manga_id, "missing")
+
+    job = _job(db_session_factory, job_id)
+    assert (job.scope, job.state, job.volume_labels) == ("missing", "queued", ["1", "3", "Unknown"])
+    volumes = _volumes(db_session_factory, manga_id)
+    assert volumes["2"] == ("downloaded", f"{FOLDER}/{FOLDER} Vol. 2.epub", "epub")
+    assert {volumes[label][0] for label in ("1", "3", "Unknown")} == {"queued"}
+
+
+async def test_enqueue_all_queues_every_volume_in_volume_order(db_session_factory, library):
+    manga_id = _seed(db_session_factory, library, MIXED_VOLUMES)
+    manager = DownloadManager(db_session_factory)
+
+    job_id = await manager.enqueue(manga_id, "all")
+
+    job = _job(db_session_factory, job_id)
+    assert (job.scope, job.state, job.volume_labels) == ("all", "queued", ["1", "2", "3", "Unknown"])
+    assert {row[0] for row in _volumes(db_session_factory, manga_id).values()} == {"queued"}
+
+
+async def test_enqueue_convert_takes_linked_files_in_another_format(db_session_factory, library):
+    volumes = {
+        "1": ("downloaded", f"{FOLDER} Vol. 1.epub"),
+        "2": ("downloaded", f"{FOLDER} Vol. 2.mobi"),
+        "3": ("missing", None),
+    }
+    manga_id = _seed(db_session_factory, library, volumes, default_format="mobi")
+    manager = DownloadManager(db_session_factory)
+
+    job_id = await manager.enqueue(manga_id, "convert")
+
+    job = _job(db_session_factory, job_id)
+    assert (job.scope, job.state, job.volume_labels) == ("convert", "queued", ["1"])
+    # The files stay linked while they are converted, so their state does not change.
+    states = {label: row[0] for label, row in _volumes(db_session_factory, manga_id).items()}
+    assert states == {"1": "downloaded", "2": "downloaded", "3": "missing"}
+
+
+async def test_enqueue_rejects_bad_requests(db_session_factory, library):
+    manga_id = _seed(db_session_factory, library, MIXED_VOLUMES)
+    manager = DownloadManager(db_session_factory)
+
+    with pytest.raises(ValueError):
+        await manager.enqueue(manga_id, "everything")
+    with pytest.raises(ValueError):
+        await manager.enqueue(manga_id, "one")
+    with pytest.raises(NotFoundError):
+        await manager.enqueue(manga_id, "one", "99")
+    with pytest.raises(NotFoundError):
+        await manager.enqueue(manga_id + 1, "all")
+    assert _job_count(db_session_factory) == 0
+
+
+# --- Duplicate skipping --------------------------------------------------------
+
+
+@pytest.mark.parametrize("state", ["queued", "downloading", "converting"])
+async def test_enqueue_skips_a_volume_already_in_an_active_job(db_session_factory, library, state):
+    manga_id = _seed(db_session_factory, library, MIXED_VOLUMES)
+    manager = DownloadManager(db_session_factory)
+    first = await manager.enqueue(manga_id, "one", "1")
+    _set_job(db_session_factory, first, state=state)
+
+    assert await manager.enqueue(manga_id, "one", "1") is None
+
+    assert _job_count(db_session_factory) == 1
+    assert _job(db_session_factory, first).state == state
+
+
+async def test_enqueue_leaves_out_volumes_owned_by_another_active_job(db_session_factory, library):
+    manga_id = _seed(db_session_factory, library, MIXED_VOLUMES)
+    manager = DownloadManager(db_session_factory)
+    first = await manager.enqueue(manga_id, "one", "3")
+
+    second = await manager.enqueue(manga_id, "all")
+
+    assert _job(db_session_factory, first).volume_labels == ["3"]
+    assert _job(db_session_factory, second).volume_labels == ["1", "2", "Unknown"]
+    assert await manager.enqueue(manga_id, "missing") is None
+    assert _job_count(db_session_factory) == 2
+
+
+@pytest.mark.parametrize("state", ["completed", "failed", "cancelled"])
+async def test_finished_jobs_do_not_block_a_new_request(db_session_factory, library, state):
+    manga_id = _seed(db_session_factory, library, MIXED_VOLUMES)
+    manager = DownloadManager(db_session_factory)
+    first = await manager.enqueue(manga_id, "one", "1")
+    _set_job(db_session_factory, first, state=state)
+
+    second = await manager.enqueue(manga_id, "one", "1")
+
+    assert second is not None and second != first
+    assert _job(db_session_factory, second).volume_labels == ["1"]
+
+
+# --- Retry ---------------------------------------------------------------------
+
+
+async def test_retry_returns_a_failed_job_to_the_back_of_the_queue(db_session_factory, library):
+    manga_id = _seed(db_session_factory, library, MIXED_VOLUMES)
+    manager = DownloadManager(db_session_factory)
+    failing = FakeDownloaderRunner(result=DownloaderResult(returncode=1, error_output="HTTP 503"))
+    ctx = _context(manager, downloader=failing, clock=FakeClock())
+    first = await manager.enqueue(manga_id, "one", "1")
+    assert await _run_next(manager, ctx) == (first, "failed")
+    assert _job(db_session_factory, first).error_message == "HTTP 503"
+    assert _volumes(db_session_factory, manga_id)["1"][0] == "missing"
+    second = await manager.enqueue(manga_id, "one", "3")
+    old = datetime(2000, 1, 1)
+    _set_job(db_session_factory, first, created_at=old, cancel_requested=True)
+
+    await manager.retry(first)
+
+    job = _job(db_session_factory, first)
+    assert (job.state, job.error_message, job.cancel_requested) == ("queued", None, False)
+    assert job.created_at > old
+    assert _volumes(db_session_factory, manga_id)["1"][0] == "queued"
+    # The job queued after the failure runs first.
+    assert manager.claim_next_job(datetime.utcnow()).id == second
+    assert manager.claim_next_job(datetime.utcnow()).id == first
+
+
+@pytest.mark.parametrize("state", ["queued", "downloading", "completed", "cancelled"])
+async def test_retry_refuses_a_job_that_has_not_failed(db_session_factory, library, state):
+    manga_id = _seed(db_session_factory, library, MIXED_VOLUMES)
+    manager = DownloadManager(db_session_factory)
+    job_id = await manager.enqueue(manga_id, "one", "1")
+    _set_job(db_session_factory, job_id, state=state)
+
+    with pytest.raises(ConflictError):
+        await manager.retry(job_id)
+
+    assert _job(db_session_factory, job_id).state == state
+
+
+async def test_retry_of_an_unknown_job_raises_not_found(db_session_factory, library):
+    _seed(db_session_factory, library, MIXED_VOLUMES)
+
+    with pytest.raises(NotFoundError):
+        await DownloadManager(db_session_factory).retry(404)
+
+
+async def test_retry_drops_volumes_another_active_job_now_owns(db_session_factory, library):
+    manga_id = _seed(db_session_factory, library, MIXED_VOLUMES)
+    manager = DownloadManager(db_session_factory)
+    failed = await manager.enqueue(manga_id, "missing")
+    _set_job(db_session_factory, failed, state="failed")
+    await manager.enqueue(manga_id, "one", "3")
+
+    await manager.retry(failed)
+
+    job = _job(db_session_factory, failed)
+    assert (job.state, job.volume_labels) == ("queued", ["1", "Unknown"])
+
+
+async def test_retry_keeps_the_job_failed_when_every_volume_is_owned_elsewhere(db_session_factory, library):
+    manga_id = _seed(db_session_factory, library, MIXED_VOLUMES)
+    manager = DownloadManager(db_session_factory)
+    failed = await manager.enqueue(manga_id, "one", "1")
+    _set_job(db_session_factory, failed, state="failed", error_message="HTTP 503")
+    await manager.enqueue(manga_id, "one", "1")
+
+    with pytest.raises(ConflictError):
+        await manager.retry(failed)
+
+    job = _job(db_session_factory, failed)
+    assert (job.state, job.error_message, job.volume_labels) == ("failed", "HTTP 503", ["1"])
+
+
+# --- Timeout -------------------------------------------------------------------
+
+
+def test_the_download_timeout_is_120_minutes():
+    assert DOWNLOAD_TIMEOUT_SECONDS == 120 * 60
+
+
+async def test_runner_stops_the_downloader_when_it_times_out(subprocess_recorder, library):
+    subprocess_recorder.queue(hang=True, stderr=b"\x1b[32mchapter 3 of 9\x1b[0m\r\n")
+    runner = DownloaderRunner(program="mangadex-downloader", timeout=0.05, terminate_grace=0.05)
+    manga = Manga(mangadex_id=MANGADEX_ID, title=FOLDER, titles={"en": FOLDER}, folder_name=FOLDER)
+
+    result = await runner.run(manga, make_settings(library_root=str(library)))
+
+    assert result.timed_out and not result.terminated
+    first, *rest = result.error_output.split("\n")
+    assert first.startswith("The Downloader timed out after")
+    assert rest == ["chapter 3 of 9"]
+    assert subprocess_recorder.processes[0].signals == [signal.SIGTERM]
+
+
+async def test_a_timed_out_download_fails_the_job_with_the_timeout_message(
+    db_session_factory, library, subprocess_recorder
+):
+    manga_id = _seed(db_session_factory, library, MIXED_VOLUMES)
+    subprocess_recorder.queue(hang=True)
+    manager = DownloadManager(db_session_factory, cancel_poll_seconds=0.01)
+    runner = DownloaderRunner(program="mangadex-downloader", timeout=0.05, terminate_grace=0.05)
+    registrar = FakeFileRegistrar()
+    converter = FakeConverterRunner()
+    ctx = _context(manager, downloader=runner, converter=converter, registrar=registrar)
+    job_id = await manager.enqueue(manga_id, "one", "1")
+
+    assert await _run_next(manager, ctx) == (job_id, "failed")
+
+    assert _job(db_session_factory, job_id).error_message == TIMEOUT_MESSAGE
+    assert subprocess_recorder.processes[0].signals == [signal.SIGTERM]
+    assert _volumes(db_session_factory, manga_id)["1"][0] == "missing"
+    # Files finished before the timeout are still linked; nothing is converted.
+    assert len(registrar.calls_to("register_files")) == 1
+    assert converter.calls == []
+
+
+# --- Invalid stored MangaDex_ID ------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "bad_id",
+    ["not-a-uuid", "../../etc/passwd", f"{MANGADEX_ID}; rm -rf /", f"{MANGADEX_ID}\n", "", None],
+)
+async def test_runner_rejects_an_invalid_mangadex_id_before_starting_a_process(
+    subprocess_recorder, library, bad_id
+):
+    runner = DownloaderRunner(program="mangadex-downloader")
+    manga = Manga(mangadex_id=bad_id, title=FOLDER, titles={"en": FOLDER}, folder_name=FOLDER)
+
+    with pytest.raises(DownloadError):
+        await runner.run(manga, make_settings(library_root=str(library)))
+
+    assert subprocess_recorder.processes == []
+
+
+async def test_a_job_with_an_invalid_stored_id_fails_without_starting_the_downloader(
+    db_session_factory, library, subprocess_recorder
+):
+    manga_id = _seed(db_session_factory, library, MIXED_VOLUMES, mangadex_id="not-a-uuid")
+    manager = DownloadManager(db_session_factory)
+    registrar = FakeFileRegistrar()
+    ctx = _context(
+        manager,
+        downloader=DownloaderRunner(program="mangadex-downloader"),
+        registrar=registrar,
+        clock=FakeClock(),
+    )
+    job_id = await manager.enqueue(manga_id, "all")
+
+    assert await _run_next(manager, ctx) == (job_id, "failed")
+
+    assert "not a valid UUID" in _job(db_session_factory, job_id).error_message
+    assert subprocess_recorder.processes == []
+    assert registrar.calls == []
+    assert "queued" not in {row[0] for row in _volumes(db_session_factory, manga_id).values()}
+
+
+async def test_a_downloader_error_from_the_runner_fails_the_job(db_session_factory, library):
+    manga_id = _seed(db_session_factory, library, MIXED_VOLUMES)
+    manager = DownloadManager(db_session_factory)
+    downloader = FakeDownloaderRunner()
+    downloader.fail("run", DownloadError("The Downloader could not be started: no such file"))
+    ctx = _context(manager, downloader=downloader, clock=FakeClock())
+    job_id = await manager.enqueue(manga_id, "one", "1")
+
+    assert await _run_next(manager, ctx) == (job_id, "failed")
+
+    assert _job(db_session_factory, job_id).error_message == (
+        "The Downloader could not be started: no such file"
+    )
+
+
+# --- Conversion wiring ---------------------------------------------------------
+
+
+def test_a_converted_target_format_downloads_epub(library):
+    runner = DownloaderRunner(program="mangadex-downloader")
+    manga = Manga(
+        mangadex_id=MANGADEX_ID, title=FOLDER, titles={"en": FOLDER}, folder_name=FOLDER, format_override="azw3"
+    )
+
+    argv = runner.build_downloader_argv(manga, make_settings(library_root=str(library)))
+
+    assert argv[argv.index("--save-as") + 1] == "epub-volume"
+
+
+async def test_downloaded_epubs_are_converted_linked_and_given_the_cover(db_session_factory, library):
+    volumes = {"1": ("missing", None), "2": ("missing", None)}
+    manga_id = _seed(db_session_factory, library, volumes, default_format="mobi", cover=True)
+    names = {"1": f"{FOLDER} Vol. 1.epub", "2": f"{FOLDER} Vol. 2.epub"}
+    manager = DownloadManager(db_session_factory)
+    downloader = FakeDownloaderRunner(on_run=_write_epubs(library, names.values()))
+    converter = StateProbeConverter(db_session_factory)
+    registrar = LinkingRegistrar(db_session_factory, library, names)
+    ctx = _context(manager, downloader=downloader, converter=converter, registrar=registrar, clock=FakeClock())
+    job_id = await manager.enqueue(manga_id, "missing")
+
+    assert await _run_next(manager, ctx) == (job_id, "completed")
+
+    folder = (library / FOLDER).resolve()
+    assert [call["volume_range"] for call in downloader.calls_to("run")] == [None]
+    assert converter.calls_to("convert") == [
+        {"epub_path": folder / names["1"], "target_format": "mobi"},
+        {"epub_path": folder / names["2"], "target_format": "mobi"},
+    ]
+    assert converter.states_seen == ["converting", "converting"]
+    assert converter.calls_to("embed_cover") == [
+        {"file_path": folder / f"{FOLDER} Vol. 1.mobi", "cover_path": folder / "cover.jpg"},
+        {"file_path": folder / f"{FOLDER} Vol. 2.mobi", "cover_path": folder / "cover.jpg"},
+    ]
+    assert _volumes(db_session_factory, manga_id) == {
+        "1": ("downloaded", f"{FOLDER}/{FOLDER} Vol. 1.mobi", "mobi"),
+        "2": ("downloaded", f"{FOLDER}/{FOLDER} Vol. 2.mobi", "mobi"),
+    }
+
+
+async def test_a_native_target_format_is_not_converted(db_session_factory, library):
+    manga_id = _seed(db_session_factory, library, {"1": ("missing", None)}, cover=True)
+    names = {"1": f"{FOLDER} Vol. 1.epub"}
+    manager = DownloadManager(db_session_factory)
+    converter = FakeConverterRunner()
+    ctx = _context(
+        manager,
+        downloader=FakeDownloaderRunner(on_run=_write_epubs(library, names.values())),
+        converter=converter,
+        registrar=LinkingRegistrar(db_session_factory, library, names),
+        clock=FakeClock(),
+    )
+    job_id = await manager.enqueue(manga_id, "one", "1")
+
+    assert await _run_next(manager, ctx) == (job_id, "completed")
+
+    folder = (library / FOLDER).resolve()
+    assert converter.calls_to("convert") == []
+    assert converter.calls_to("embed_cover") == [
+        {"file_path": folder / names["1"], "cover_path": folder / "cover.jpg"}
+    ]
+    assert _volumes(db_session_factory, manga_id)["1"] == ("downloaded", f"{FOLDER}/{names['1']}", "epub")
+
+
+async def test_a_failed_conversion_keeps_the_epub_linked_and_fails_the_job(db_session_factory, library):
+    manga_id = _seed(db_session_factory, library, {"1": ("missing", None)}, format_override="azw3")
+    names = {"1": f"{FOLDER} Vol. 1.epub"}
+    manager = DownloadManager(db_session_factory)
+    converter = FakeConverterRunner()
+    converter.fail("convert", ConversionError("ebook-convert exited with status 1"))
+    ctx = _context(
+        manager,
+        downloader=FakeDownloaderRunner(on_run=_write_epubs(library, names.values())),
+        converter=converter,
+        registrar=LinkingRegistrar(db_session_factory, library, names),
+        clock=FakeClock(),
+    )
+    job_id = await manager.enqueue(manga_id, "one", "1")
+
+    assert await _run_next(manager, ctx) == (job_id, "failed")
+
+    assert _job(db_session_factory, job_id).error_message == "ebook-convert exited with status 1"
+    assert _volumes(db_session_factory, manga_id)["1"] == ("downloaded", f"{FOLDER}/{names['1']}", "epub")
+    assert (library / FOLDER / names["1"]).is_file()
+
+
+async def test_a_convert_job_converts_linked_files_without_downloading(db_session_factory, library):
+    volumes = {
+        "1": ("downloaded", f"{FOLDER} Vol. 1.epub"),
+        "2": ("downloaded", f"{FOLDER} Vol. 2.azw3"),
+        "3": ("missing", None),
+    }
+    manga_id = _seed(db_session_factory, library, volumes, format_override="azw3")
+    manager = DownloadManager(db_session_factory)
+    downloader = FakeDownloaderRunner()
+    converter = FakeConverterRunner()
+    registrar = FakeFileRegistrar()
+    ctx = _context(manager, downloader=downloader, converter=converter, registrar=registrar, clock=FakeClock())
+    job_id = await manager.enqueue(manga_id, "convert")
+
+    assert await _run_next(manager, ctx) == (job_id, "completed")
+
+    folder = (library / FOLDER).resolve()
+    assert downloader.calls == [] and registrar.calls == []
+    assert converter.calls_to("convert") == [
+        {"epub_path": folder / f"{FOLDER} Vol. 1.epub", "target_format": "azw3"}
+    ]
+    assert _volumes(db_session_factory, manga_id) == {
+        "1": ("downloaded", f"{FOLDER}/{FOLDER} Vol. 1.azw3", "azw3"),
+        "2": ("downloaded", f"{FOLDER}/{FOLDER} Vol. 2.azw3", "azw3"),
+        "3": ("missing", None, None),
+    }
+
+
+# --- Unknown_Volume-only downloads ---------------------------------------------
+
+
+def _volumes_the_downloader_fetches(argv, folder, labels):
+    """Mirror mangadex-downloader's volume filter and its keep-existing-file rule for ``argv``."""
+
+    def option(name):
+        # The Downloader treats 0 like an unset bound.
+        return float(argv[argv.index(name) + 1]) if name in argv else None
+
+    start, end = option("--start-volume"), option("--end-volume")
+    ext = "." + argv[argv.index("--save-as") + 1].split("-")[0]
+    fetched = []
+    for label in labels:
+        try:
+            number = float(label)
+        except ValueError:
+            number = None
+        # Only numbered volumes above 0 are filtered; the rest always pass.
+        if number is not None and number > 0:
+            if (start and number < start) or (end and number > end):
+                continue
+        if "--replace" not in argv and (folder / f"{folder.name} Vol. {label}{ext}").exists():
+            continue
+        fetched.append(label)
+    return fetched
+
+
+@pytest.mark.parametrize("target", ["epub", "cbz", "mobi", "azw3"])
+async def test_an_unknown_volume_only_job_fetches_only_the_unknown_volume(
+    db_session_factory, library, subprocess_recorder, target
+):
+    # A converted target keeps only the converted file, as the Converter deletes the source EPUB.
+    volumes = {
+        "1": ("downloaded", f"{FOLDER} Vol. 1.{target}"),
+        "2": ("downloaded", f"{FOLDER} Vol. 2.{target}"),
+        "Unknown": ("missing", None),
+    }
+    manga_id = _seed(db_session_factory, library, volumes, default_format=target)
+    manager = DownloadManager(db_session_factory)
+    ctx = _context(manager, downloader=DownloaderRunner(program="mangadex-downloader"), clock=FakeClock())
+
+    job_id = await manager.enqueue(manga_id, "one", "Unknown")
+    assert await _run_next(manager, ctx) == (job_id, "completed")
+
+    [argv] = subprocess_recorder.calls
+    assert "--replace" not in argv
+    assert _volumes_the_downloader_fetches(argv, library / FOLDER, ["1", "2", "None"]) == ["None"]

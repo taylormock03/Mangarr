@@ -1,0 +1,12 @@
+{#
+  Context: as activity/_jobs.html, without `status_oob`.
+#}
+{% extends "base.html" %}
+{% block title %}Activity · Mangarr{% endblock %}
+{% block content %}
+<div class="flex flex-col gap-6">
+  <h1 class="text-2xl font-bold tracking-tight text-white">Activity</h1>
+  {% include "activity/_worker_status.html" %}
+  {% include "activity/_jobs.html" %}
+</div>
+{% endblock %}

@@ -14,7 +14,14 @@ from sqlalchemy import select
 
 from app.constants import MANGA_DETAIL
 from app.routers.library_dashboard import LIBRARY_COVER
-from app.routers.manga_detail import MANGA_NOT_FOUND_MESSAGE, MANGA_VOLUME_CHAPTERS, VOLUME_NOT_FOUND_MESSAGE
+from app.routers.downloads import JOBS_CHANGED_EVENT
+from app.routers.library_manage import MANGA_CHANGED_EVENT
+from app.routers.manga_detail import (
+    MANGA_DETAIL_PARTS,
+    MANGA_NOT_FOUND_MESSAGE,
+    MANGA_VOLUME_CHAPTERS,
+    VOLUME_NOT_FOUND_MESSAGE,
+)
 from models.models import AppSettings, Chapter, Manga, UserMangaHistory, Volume, utc_now
 from tests.fixtures.web import STANDARD
 
@@ -549,6 +556,122 @@ def test_a_deleted_manga_gives_404(web_client, add_manga, db_session_factory):
         session.delete(session.get(Manga, manga_id))
         session.commit()
     assert web_client().get(detail_url(manga_id)).status_code == 404
+
+
+# Refresh after an action on the page
+
+
+def listener_for(page: Node, event: str) -> Node:
+    (listener,) = page.find_all(lambda node: node.attrs.get("hx-trigger") == f"{event} from:body")
+    return listener
+
+
+def oob_parts(html: str) -> dict[str, Node]:
+    parts = parse(html).find_all(lambda node: "hx-swap-oob" in node.attrs)
+    assert all(part.attrs["hx-swap-oob"] == "true" for part in parts)
+    return {part.attrs["id"]: part for part in parts}
+
+
+@pytest.fixture
+def two_volume_manga(add_manga, library_root, db_session_factory):
+    (library_root / "Blue Sky").mkdir()
+    (library_root / "Blue Sky" / "Blue Sky Vol. 1.cbz").write_bytes(b"x")
+    manga_id = add_manga(
+        volumes=[
+            {"volume_label": "1", "sort_key": 1.0, "chapter_count": 1, "file_state": "downloaded",
+             "file_path": "Blue Sky/Blue Sky Vol. 1.cbz", "file_format": "cbz"},
+            {"volume_label": "2", "sort_key": 2.0, "chapter_count": 1},
+        ],
+    )
+    return manga_id, volume_ids(db_session_factory, manga_id)
+
+
+@pytest.mark.parametrize("event", [JOBS_CHANGED_EVENT, MANGA_CHANGED_EVENT])
+def test_the_page_listens_for_the_events_its_actions_send(web_client, two_volume_manga, event):
+    manga_id, _ = two_volume_manga
+    page = parse(web_client().get(detail_url(manga_id)).text)
+
+    listener = listener_for(page, event)
+
+    assert listener.attrs["hx-get"].startswith(MANGA_DETAIL_PARTS.format(manga_id=manga_id))
+    assert listener.attrs["hx-swap"] == "none"
+
+
+def test_a_manga_change_refreshes_the_title_format_forms_and_volumes(web_client, two_volume_manga, db_session_factory):
+    manga_id, ids = two_volume_manga
+    client = web_client()
+    page = parse(client.get(detail_url(manga_id)).text)
+    url = listener_for(page, MANGA_CHANGED_EVENT).attrs["hx-get"]
+    with db_session_factory() as session:
+        manga = session.get(Manga, manga_id)
+        manga.custom_title = "Bright Sky"
+        manga.format_override = "pdf"
+        volume = session.get(Volume, ids["1"])
+        volume.file_state, volume.file_path, volume.file_format = "missing", None, None
+        session.commit()
+
+    response = client.get(url, headers=HTMX)
+
+    assert response.status_code == 200
+    parts = oob_parts(response.text)
+    # Every part replaces an element of the same id that the page already has.
+    for part_id in parts:
+        assert page.find_all(lambda node, part_id=part_id: node.attrs.get("id") == part_id), part_id
+    assert parts["manga-overview"].find(tag("h1")).text == "Bright Sky"
+    assert dd_after(parts["manga-overview"], "Format") == "PDF"
+    forms = parts["manga-manage-forms"]
+    assert forms.find(lambda node: node.attrs.get("name") == "custom_title").attrs["value"] == "Bright Sky"
+    assert forms.find(tag("option", value="pdf")).attrs.get("selected") is not None
+    assert "Use the MangaDex title" in forms.text
+    first_facts = parts[f"volume-{ids['1']}-facts"].text
+    assert "Missing" in first_facts and "CBZ" not in first_facts
+    assert "Delete file" not in parts[f"volume-{ids['1']}-actions"].text
+    assert f"volume-{ids['2']}-facts" in parts
+    # The chapter lists and the panels holding dialogs and notices are left as they are.
+    assert not any(part_id.endswith(("-chapters", "-panel")) for part_id in parts)
+
+
+def test_a_download_change_refreshes_only_the_volumes(web_client, two_volume_manga, db_session_factory):
+    manga_id, ids = two_volume_manga
+    client = web_client()
+    page = parse(client.get(detail_url(manga_id)).text)
+    url = listener_for(page, JOBS_CHANGED_EVENT).attrs["hx-get"]
+    with db_session_factory() as session:
+        session.get(Volume, ids["2"]).file_state = "queued"
+        session.commit()
+
+    response = client.get(url, headers=HTMX)
+
+    assert response.status_code == 200
+    parts = oob_parts(response.text)
+    assert set(parts) == {f"volume-{ids[label]}-{kind}" for label in ("1", "2") for kind in ("facts", "actions")}
+    assert "Queued" in parts[f"volume-{ids['2']}-facts"].text
+    assert "Downloaded" in parts[f"volume-{ids['1']}-facts"].text
+    assert "Delete file" in parts[f"volume-{ids['1']}-actions"].text
+    # The refreshed buttons still submit with the user's CSRF token.
+    assert f'value="{client.csrf_token}"' in response.text
+
+
+def test_refreshing_records_no_view(web_client, two_volume_manga, db_session_factory):
+    manga_id, _ = two_volume_manga
+    client = web_client()
+
+    client.get(MANGA_DETAIL_PARTS.format(manga_id=manga_id), headers=HTMX)
+
+    assert history(db_session_factory) == []
+
+
+def test_refreshing_after_the_manga_was_deleted_changes_nothing_on_the_page(web_client, add_manga, db_session_factory):
+    manga_id = add_manga()
+    with db_session_factory() as session:
+        session.delete(session.get(Manga, manga_id))
+        session.commit()
+
+    response = web_client().get(MANGA_DETAIL_PARTS.format(manga_id=manga_id), headers=HTMX)
+
+    # 204 is never swapped, so the "deleted" notice the delete action left stays in place.
+    assert response.status_code == 204
+    assert response.text == ""
 
 
 @pytest.mark.parametrize("headers", [{}, HTMX])

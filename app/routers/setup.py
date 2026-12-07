@@ -5,7 +5,7 @@ from typing import Optional
 
 from fastapi import APIRouter, Form, Request
 from fastapi.responses import RedirectResponse, Response
-from sqlalchemy import select
+from sqlalchemy import select, text
 from sqlalchemy.orm import Session
 
 from app import error_response, render
@@ -81,7 +81,10 @@ def setup_submit(
     password_hash = hash_password(password)
 
     def create_admin(session: Session) -> Optional[str]:
-        # Checked inside the write so two first-run submissions cannot both create an Administrator.
+        # The sqlite3 driver starts a transaction only at the first write, so a no-op write takes the
+        # write lock before the check. A submission in another Web_Worker waits here until this one
+        # commits, and its check then sees this Administrator.
+        session.execute(text("UPDATE users SET id = id WHERE 0"))
         if _users_exist(session):
             return None
         user = User(

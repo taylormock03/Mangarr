@@ -5,6 +5,7 @@ from __future__ import annotations
 import hmac
 import re
 import secrets
+import threading
 from typing import Optional
 
 import pytest
@@ -21,6 +22,7 @@ from app.constants import (
     SETTINGS,
     USERS,
 )
+from app.routers import setup as setup_router
 from app.routers.auth_routes import SIGN_OUT_PATH
 from app.routers.profile import (
     PASSWORD_CHANGED_MESSAGE,
@@ -220,6 +222,47 @@ def test_second_setup_submission_after_the_first_succeeds_is_refused(web_client,
     assert _user_count(db_session_factory) == 1
 
 
+def test_concurrent_setup_submissions_create_only_one_administrator(web_client, db_session_factory, monkeypatch):
+    first, second = web_client(None), web_client(None)
+    forms = {
+        "first": (first, {**_setup_form(username="first-admin"), CSRF_FORM_FIELD: _pre_session_token(first)}),
+        "second": (second, {**_setup_form(username="second-admin"), CSRF_FORM_FIELD: _pre_session_token(second)}),
+    }
+    first_inside_write = threading.Event()
+    second_done = threading.Event()
+    create_session = setup_router.create_session
+
+    def held_create_session(session, user_id, **kwargs):
+        # The first submission stops after its check and insert, while its transaction is still open.
+        if not first_inside_write.is_set():
+            first_inside_write.set()
+            # Bounded, because a correct lock keeps the second submission from finishing until this one commits.
+            second_done.wait(timeout=1)
+        return create_session(session, user_id, **kwargs)
+
+    monkeypatch.setattr(setup_router, "create_session", held_create_session)
+    statuses: dict[str, int] = {}
+
+    def submit(name: str) -> None:
+        client, data = forms[name]
+        try:
+            statuses[name] = _post(client, SETUP_PATH, data).status_code
+        finally:
+            if name == "second":
+                second_done.set()
+
+    threads = {name: threading.Thread(target=submit, args=(name,)) for name in forms}
+    threads["first"].start()
+    assert first_inside_write.wait(timeout=10)
+    threads["second"].start()
+    for thread in threads.values():
+        thread.join(timeout=30)
+
+    assert statuses == {"first": 303, "second": 404}
+    with db_session_factory() as session:
+        assert session.scalars(select(User.username)).all() == ["first-admin"]
+
+
 # Sign-in and sign-out
 
 
@@ -415,6 +458,37 @@ def test_sign_out_keeps_the_accounts_other_sessions(web_client, db_session_facto
     _post(client, SIGN_OUT_PATH)
 
     assert _session_row(db_session_factory, other).is_valid is True
+
+
+def _sign_out_forms(html: str) -> list[str]:
+    nav = re.search(r'<nav[^>]*aria-label="Main".*?</nav>', html, re.S)
+    assert nav, "the page has no main navigation"
+    return re.findall(rf'<form method="post" action="{SIGN_OUT_PATH}">.*?</form>', nav.group(0), re.S)
+
+
+@pytest.mark.parametrize("role", [ADMIN, STANDARD])
+@pytest.mark.parametrize("path", ["/", PROFILE])
+def test_the_navigation_has_a_sign_out_button_that_signs_the_user_out(web_client, db_session_factory, role, path):
+    client = web_client(role)
+
+    (form,) = _sign_out_forms(_get(client, path).text)
+
+    assert re.search(r'<button type="submit"[^>]*>\s*Sign out\s*</button>', form)
+    token = re.search(rf'name="{CSRF_FORM_FIELD}" value="([^"]+)"', form).group(1)
+    assert token == client.csrf_token
+    # A plain form post carries only the form fields, not the header htmx adds.
+    del client.headers[CSRF_HEADER_NAME]
+    response = _post(client, SIGN_OUT_PATH, {CSRF_FORM_FIELD: token})
+    assert response.status_code == 303
+    assert response.headers["location"] == SIGN_IN_PATH
+    assert _session_row(db_session_factory, client.session_token).is_valid is False
+
+
+def test_the_sign_in_page_has_no_sign_out_button(web_client, account):
+    response = _get(web_client(None), SIGN_IN_PATH)
+
+    assert response.status_code == 200
+    assert f'action="{SIGN_OUT_PATH}"' not in response.text
 
 
 def _csrf_token_for(client: TestClient) -> str:

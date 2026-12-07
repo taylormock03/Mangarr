@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any, Optional
 
-from fastapi import APIRouter, Depends, Path, Request
+from fastapi import APIRouter, Depends, Path, Query, Request
 from fastapi.responses import Response
 from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
@@ -30,10 +30,15 @@ from services.library_common import (
 router = APIRouter()
 
 MANGA_VOLUME_CHAPTERS = "/manga/{manga_id}/volumes/{volume_id}/chapters"
+MANGA_DETAIL_PARTS = "/manga/{manga_id}/parts"
+# The HX-Trigger events the page's actions send; matched by value so this page does not import those routers.
+MANGA_CHANGED_EVENT = "manga-changed"
+JOBS_CHANGED_EVENT = "download-jobs-changed"
 
 DETAIL_TEMPLATE = "manga/detail.html"
 CHAPTERS_TEMPLATE = "manga/_chapters.html"
 CHAPTERS_PAGE_TEMPLATE = "manga/chapters.html"
+PARTS_TEMPLATE = "manga/_parts.html"
 
 MANGA_NOT_FOUND_MESSAGE = "That manga is not in the Library."
 VOLUME_NOT_FOUND_MESSAGE = "That volume is not part of this manga."
@@ -114,6 +119,41 @@ def _not_found(request: Request, message: str = MANGA_NOT_FOUND_MESSAGE) -> Resp
     return error_response(request, 404, message, title="Not found")
 
 
+def _page_context(db: Session, manga: Manga, settings: SettingsSnapshot) -> dict[str, Any]:
+    volumes = db.scalars(
+        select(Volume).where(Volume.manga_id == manga.id).order_by(Volume.sort_key, Volume.volume_label)
+    ).all()
+    chapter_total = db.scalar(
+        select(func.count(Chapter.id)).where(Chapter.manga_id == manga.id, _in_language(settings))
+    )
+    title = display_title(manga, settings)
+    return {
+        "manga": manga,
+        "title": title,
+        "alternative_titles": _alternative_titles(manga, title),
+        "authors": _names(manga.authors),
+        "artists": _names(manga.artists),
+        "tags": _names(manga.tags),
+        "mangadex_url": _mangadex_url(manga),
+        "cover_url": LIBRARY_COVER.format(manga_id=manga.id),
+        "volumes": volumes,
+        "volume_total": len(volumes),
+        "chapter_total": chapter_total or 0,
+        "preferred_language": settings.preferred_language,
+        "chapters_url": MANGA_VOLUME_CHAPTERS,
+        "unknown_label": UNKNOWN_VOLUME_LABEL,
+        "file_state_labels": FILE_STATE_LABELS,
+        "format_labels": FORMAT_LABELS,
+        "format_choices": FORMAT_CHOICES,
+        "default_format": settings.default_format.lower(),
+        "target_format": target_format(manga, settings),
+        "custom_title_max": CUSTOM_TITLE_MAX,
+        "parts_url": MANGA_DETAIL_PARTS.format(manga_id=manga.id),
+        "manga_changed_event": MANGA_CHANGED_EVENT,
+        "jobs_changed_event": JOBS_CHANGED_EVENT,
+    }
+
+
 @router.get(
     constants.MANGA_DETAIL,
     summary="Manga detail page",
@@ -137,40 +177,36 @@ def manga_detail(
     # Before the volumes are read, so the page shows files removed outside Mangarr as not found.
     refresh_file_states(manga)
     _record_view(user, manga_id)
-    volumes = db.scalars(
-        select(Volume).where(Volume.manga_id == manga_id).order_by(Volume.sort_key, Volume.volume_label)
-    ).all()
-    chapter_total = db.scalar(
-        select(func.count(Chapter.id)).where(Chapter.manga_id == manga_id, _in_language(settings))
-    )
-    title = display_title(manga, settings)
-    current_format = target_format(manga, settings)
-    return render(
-        request,
-        DETAIL_TEMPLATE,
-        {
-            "manga": manga,
-            "title": title,
-            "alternative_titles": _alternative_titles(manga, title),
-            "authors": _names(manga.authors),
-            "artists": _names(manga.artists),
-            "tags": _names(manga.tags),
-            "mangadex_url": _mangadex_url(manga),
-            "cover_url": LIBRARY_COVER.format(manga_id=manga_id),
-            "volumes": volumes,
-            "volume_total": len(volumes),
-            "chapter_total": chapter_total or 0,
-            "preferred_language": settings.preferred_language,
-            "chapters_url": MANGA_VOLUME_CHAPTERS,
-            "unknown_label": UNKNOWN_VOLUME_LABEL,
-            "file_state_labels": FILE_STATE_LABELS,
-            "format_labels": FORMAT_LABELS,
-            "format_choices": FORMAT_CHOICES,
-            "default_format": settings.default_format.lower(),
-            "target_format": current_format,
-            "custom_title_max": CUSTOM_TITLE_MAX,
-        },
-    )
+    return render(request, DETAIL_TEMPLATE, _page_context(db, manga, settings))
+
+
+@router.get(
+    MANGA_DETAIL_PARTS,
+    summary="Refreshed parts of a manga detail page",
+    description=(
+        "Used by a manga's page after one of its actions changes the manga or queues a download, so the "
+        "title, format, forms and volume states and buttons on the page show the change without a reload."
+    ),
+)
+def manga_detail_parts(
+    request: Request,
+    manga_id: int = Path(description="Library id of the manga whose page is refreshed."),
+    volumes_only: bool = Query(
+        False,
+        description=(
+            "Used by the manga's page when a download changes. A download changes only the volumes, and "
+            "refreshing the page's forms as well would discard anything typed into them."
+        ),
+    ),
+    db: Session = Depends(get_db),
+    settings: SettingsSnapshot = Depends(get_settings),
+) -> Response:
+    manga = db.get(Manga, manga_id)
+    if manga is None:
+        # A manga deleted from its own page: 204 is never swapped, so the deletion notice stays.
+        return Response(status_code=204)
+    refresh_file_states(manga)
+    return render(request, PARTS_TEMPLATE, {**_page_context(db, manga, settings), "volumes_only": volumes_only})
 
 
 @router.get(

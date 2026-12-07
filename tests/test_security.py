@@ -3,6 +3,7 @@ import io
 import logging
 import os
 import stat
+from types import SimpleNamespace
 
 import pytest
 from starlette.requests import Request
@@ -11,6 +12,7 @@ from app import security
 from app.constants import CSRF_FORM_FIELD, CSRF_HEADER_NAME, PRE_SESSION_COOKIE_NAME
 from config.paths import ensure_data_dir, secret_key_path
 from services.errors import StartupError
+from tests.fixtures.web import TEST_SECRET_KEY
 
 SESSION_CSRF_TOKEN = security.create_csrf_token()
 
@@ -143,7 +145,9 @@ def test_mismatched_or_missing_csrf_token_does_not_verify(expected, provided):
     assert not security.verify_csrf_token(expected, provided)
 
 
-def _request(method, *, user=object(), session_token=SESSION_CSRF_TOKEN, headers=None, body=b""):
+def _request(
+    method, *, user=object(), session_token=SESSION_CSRF_TOKEN, headers=None, body=b"", secret_key=TEST_SECRET_KEY
+):
     state = {}
     if user is not None:
         state["user"] = user
@@ -159,8 +163,13 @@ def _request(method, *, user=object(), session_token=SESSION_CSRF_TOKEN, headers
         "query_string": b"",
         "headers": [(name.lower().encode("latin-1"), value.encode("latin-1")) for name, value in (headers or {}).items()],
         "state": state,
+        "app": SimpleNamespace(state=SimpleNamespace(secret_key=secret_key)),
     }
     return Request(scope, receive)
+
+
+def _pre_session_token(secret_key=TEST_SECRET_KEY):
+    return security.issue_pre_session_token(_request("GET", user=None, secret_key=secret_key))
 
 
 @pytest.mark.parametrize("method", ["GET", "HEAD", "OPTIONS"])
@@ -222,7 +231,7 @@ async def test_signed_in_session_without_a_csrf_token_rejects_every_change(sessi
 
 
 async def test_anonymous_request_with_the_pre_session_token_is_accepted():
-    token = security.create_csrf_token()
+    token = _pre_session_token()
     request = _request(
         "POST", user=None, headers={"cookie": f"{PRE_SESSION_COOKIE_NAME}={token}", CSRF_HEADER_NAME: token}
     )
@@ -244,6 +253,38 @@ async def test_anonymous_request_without_a_matching_pre_session_token_is_rejecte
         headers[CSRF_HEADER_NAME] = provided
     with pytest.raises(security.CsrfError):
         await security.require_csrf(_request("POST", user=None, headers=headers))
+
+
+def _anonymous_post(cookie, provided):
+    headers = {"cookie": f"{PRE_SESSION_COOKIE_NAME}={cookie}", CSRF_HEADER_NAME: provided}
+    return _request("POST", user=None, headers=headers)
+
+
+def test_pre_session_tokens_are_random_and_signed_with_the_secret_key():
+    first, second = _pre_session_token(), _pre_session_token()
+
+    assert first != second
+    assert security.pre_session_token_is_signed(TEST_SECRET_KEY, first)
+    assert not security.pre_session_token_is_signed(b"another-secret-key-of-32-bytes!!", first)
+
+
+@pytest.mark.parametrize(
+    "pair",
+    ["unsigned", "other-key", "changed-nonce", "changed-signature"],
+)
+async def test_a_matching_pre_session_pair_mangarr_did_not_sign_is_rejected(pair):
+    # A cookie planted from a sibling subdomain matches the form it was planted with, but carries no valid signature.
+    signed = _pre_session_token()
+    nonce, _, signature = signed.rpartition(".")
+    token = {
+        "unsigned": security.create_csrf_token(),
+        "other-key": _pre_session_token(secret_key=b"another-secret-key-of-32-bytes!!"),
+        "changed-nonce": f"{security.create_csrf_token()}.{signature}",
+        "changed-signature": f"{nonce}.{security.create_csrf_token()}",
+    }[pair]
+
+    with pytest.raises(security.CsrfError):
+        await security.require_csrf(_anonymous_post(token, token))
 
 
 def test_app_checks_csrf_on_every_route(web_app):

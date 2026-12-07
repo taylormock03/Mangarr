@@ -1,5 +1,7 @@
 """Secret_Key handling, CSRF tokens, security headers and log redaction."""
 from __future__ import annotations
+import base64
+import hashlib
 import hmac
 import logging
 import os
@@ -60,6 +62,8 @@ SECURITY_HEADERS = (
 # Long enough to fill in the sign-in or setup form, short enough that a leaked token soon stops working.
 PRE_SESSION_MAX_AGE_SECONDS = 60 * 60
 CSRF_FAILED_MESSAGE = "This form has expired or did not come from Mangarr. Reload the page and try again."
+# Keeps a pre-session signature from matching an HMAC the Secret_Key makes for any other purpose.
+_PRE_SESSION_SIGNING_CONTEXT = b"mangarr-pre-session-csrf:"
 class CsrfError(Exception):
     """A state-changing request carried no CSRF_Token, or one that does not match the Session or pre-session."""
 _SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS", "TRACE"})
@@ -108,31 +112,51 @@ def verify_csrf_token(expected: Optional[str], provided: Optional[str]) -> bool:
     if not expected or not provided:
         return False
     return hmac.compare_digest(expected.encode("utf-8"), provided.encode("utf-8"))
+def _pre_session_signature(secret_key: bytes, nonce: str) -> str:
+    digest = hmac.new(secret_key, _PRE_SESSION_SIGNING_CONTEXT + nonce.encode("utf-8"), hashlib.sha256).digest()
+    return base64.urlsafe_b64encode(digest).rstrip(b"=").decode("ascii")
+def pre_session_token_is_signed(secret_key: bytes, token: Optional[str]) -> bool:
+    """Whether ``token`` is a pre-session CSRF_Token signed with this Secret_Key."""
+    nonce, _, signature = (token or "").rpartition(".")
+    if not nonce or not signature:
+        return False
+    return hmac.compare_digest(signature.encode("utf-8"), _pre_session_signature(secret_key, nonce).encode("utf-8"))
 def issue_pre_session_token(request: Request) -> str:
-    """Return a new CSRF_Token for an anonymous form; pass it to ``set_pre_session_cookie`` as well."""
-    token = create_csrf_token()
+    """Return a new signed CSRF_Token for an anonymous form; pass it to ``set_pre_session_cookie`` as well."""
+    nonce = create_csrf_token()
+    # Signed so that a matching cookie and form token planted by a page that can set cookies for this host fail.
+    token = f"{nonce}.{_pre_session_signature(request.app.state.secret_key, nonce)}"
     # render() reads it from here, so the form carries the token the cookie will hold.
     request.state.csrf_token = token
     return token
+def _pre_session_cookie_attributes(request: Request) -> dict:
+    # Clearing must repeat the attributes used to set the cookie, or some browsers keep it.
+    return {
+        "path": "/",
+        "httponly": True,
+        # Strict keeps the cookie off every cross-site request, which is where a login CSRF comes from.
+        "samesite": "strict",
+        "secure": request.app.state.config.secure_cookies,
+    }
 def set_pre_session_cookie(request: Request, response: Response, token: str) -> None:
     response.set_cookie(
-        PRE_SESSION_COOKIE_NAME,
-        token,
-        max_age=PRE_SESSION_MAX_AGE_SECONDS,
-        path="/",
-        httponly=True,
-        # Strict keeps the cookie off every cross-site request, which is where a login CSRF comes from.
-        samesite="strict",
-        secure=request.app.state.config.secure_cookies,
+        PRE_SESSION_COOKIE_NAME, token, max_age=PRE_SESSION_MAX_AGE_SECONDS, **_pre_session_cookie_attributes(request)
     )
+def clear_pre_session_cookie(request: Request, response: Response) -> None:
+    """Remove the pre-session cookie once a Session, with its own CSRF_Token, has started."""
+    response.delete_cookie(PRE_SESSION_COOKIE_NAME, **_pre_session_cookie_attributes(request))
 async def require_csrf(request: Request) -> None:
     """Reject a state-changing request whose CSRF_Token does not match the Session, or, before
     sign-in, the pre-session cookie."""
     if request.method in _SAFE_METHODS:
         return
     signed_in = getattr(request.state, "user", None) is not None
-    # The session gate lets anonymous requests through only to the sign-in and setup forms.
-    expected = getattr(request.state, "csrf_token", None) if signed_in else request.cookies.get(PRE_SESSION_COOKIE_NAME)
+    if signed_in:
+        expected = getattr(request.state, "csrf_token", None)
+    else:
+        # The session gate lets anonymous requests through only to the sign-in and setup forms.
+        cookie = request.cookies.get(PRE_SESSION_COOKIE_NAME)
+        expected = cookie if pre_session_token_is_signed(request.app.state.secret_key, cookie) else None
     provided = request.headers.get(CSRF_HEADER_NAME)
     if not provided and request.headers.get("content-type", "").startswith(_FORM_CONTENT_TYPES):
         value = (await request.form()).get(CSRF_FORM_FIELD)

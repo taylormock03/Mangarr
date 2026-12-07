@@ -12,7 +12,7 @@ import shutil
 from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Optional, Union
+from typing import Any, Callable, Optional, Union
 
 from sqlalchemy import select, update
 from sqlalchemy.orm import Session, sessionmaker
@@ -337,23 +337,32 @@ def _target_folder_name(
         # A stray folder that no record owns must not be merged into either.
         return os.path.lexists(path) and not (old_folder is not None and _same_entry(path, old_folder))
 
-    if not collides(base):
-        return base
-    suffixed = _suffixed_name(base, manga.mangadex_id)
-    if collides(suffixed):
-        raise ConflictError(f"folder name {suffixed!r} is already in use")
-    return suffixed
+    return _first_free_name(base, manga.mangadex_id, collides)
 
 
 def _suffixed_name(base: str, mangadex_id: str) -> str:
     return f"{base} ({mangadex_id[:COLLISION_SUFFIX_LENGTH]})"
 
 
+def _first_free_name(base: str, mangadex_id: str, collides: Callable[[str], bool]) -> str:
+    """``base``, else ``base`` with the collision suffix, else that name with the first free number."""
+    if not collides(base):
+        return base
+    suffixed = _suffixed_name(base, mangadex_id)
+    name = suffixed
+    number = 2
+    # Ends, because only finitely many records and folders can take names.
+    while collides(name):
+        name = f"{suffixed} ({number})"
+        number += 1
+    return name
+
+
 def unique_folder_name(
     session: Session, manga_id: Optional[int], mangadex_id: str, base: str, root: Optional[Path]
 ) -> str:
-    """``base``, or ``base`` with the collision suffix when another Manga_Record already uses it
-    or a folder of that name already exists under ``root``.
+    """``base``, else ``base`` with the collision suffix, else that name with the first free number,
+    skipping every name another Manga_Record uses or a folder under ``root`` already has.
 
     ``manga_id`` is None for a manga that is not stored yet; ``root`` is None while no Library_Root is set.
     """
@@ -363,12 +372,7 @@ def unique_folder_name(
         # A folder no record owns, such as one kept by a delete without files, must not be adopted.
         return name.casefold() in taken or (root is not None and os.path.lexists(root / name))
 
-    if not collides(base):
-        return base
-    suffixed = _suffixed_name(base, mangadex_id)
-    if collides(suffixed):
-        raise ConflictError(f"folder name {suffixed!r} is already in use")
-    return suffixed
+    return _first_free_name(base, mangadex_id, collides)
 
 
 def _file_name(folder: str, volume: Volume, current: Path) -> str:

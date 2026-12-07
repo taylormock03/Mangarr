@@ -31,7 +31,7 @@ from tests.fakes import (
     mangadex_collection,
     mangadex_error,
 )
-from tests.fixtures.web import WebClient, create_signed_in_user
+from tests.fixtures.web import TEST_SECRET_KEY, WebClient, create_signed_in_user
 
 HTMX = {"HX-Request": "true"}
 QUERY_RULE = "Search query must be 1 to 200 characters."
@@ -577,7 +577,7 @@ def live(db_session_factory, web_config, tmp_dir):
         worker_requests=worker_requests,
     )
     user, token, csrf_token = create_signed_in_user(db_session_factory)
-    with WebClient(create_app(web_config, services)) as http:
+    with WebClient(create_app(web_config, services, secret_key=TEST_SECRET_KEY)) as http:
         http.cookies.set(SESSION_COOKIE_NAME, token)
         http.headers[CSRF_HEADER_NAME] = csrf_token
         http.user, http.csrf_token = user, csrf_token

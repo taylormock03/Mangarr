@@ -3,7 +3,7 @@
   `tags`, `mangadex_url`, `cover_url`, `volumes`, `volume_total`, `chapter_total`, `preferred_language`,
   `chapters_url`, `unknown_label`, `file_state_labels`, `format_labels`, `format_choices`,
   `default_format`, `target_format`, `custom_title_max`, `parts_url`, `manga_changed_event`,
-  `jobs_changed_event`, `csrf_token`.
+  `jobs_changed_event`, `polling`, `refresh_seconds`, `csrf_token`.
   Globals: `constants` is the app.constants module.
 #}
 {% extends "base.html" %}
@@ -67,5 +67,6 @@
       into the forms is kept. #}
   <div hidden hx-get="{{ parts_url }}" hx-trigger="{{ manga_changed_event }} from:body" hx-swap="none"></div>
   <div hidden hx-get="{{ parts_url }}?volumes_only=true" hx-trigger="{{ jobs_changed_event }} from:body" hx-swap="none"></div>
+  {% include "manga/_download_poll.html" %}
 </article>
 {% endblock %}

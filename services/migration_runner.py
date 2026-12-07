@@ -121,6 +121,24 @@ def apply_migrations(db_path: Path) -> None:
     command.upgrade(alembic_config(db_path), "head")
 
 
+def enable_wal(db_path: Path) -> None:
+    """Switch the database to WAL; the mode is stored in the file, so later connections find it set."""
+    # Done here, before any Web_Worker starts, because several processes switching at once can fail
+    # with "database is locked" on some filesystems.
+    try:
+        connection = sqlite3.connect(db_path, timeout=_SQLITE_TIMEOUT_S)
+        try:
+            mode = connection.execute("PRAGMA journal_mode=WAL").fetchone()[0]
+        finally:
+            connection.close()
+    except sqlite3.Error as exc:
+        # Not fatal: every connection still asks for WAL, as it did before this step switched it.
+        logger.warning("Could not switch %s to WAL journal mode: %s", db_path, exc)
+        return
+    if mode != "wal":
+        logger.warning("SQLite kept %s in journal mode %s instead of WAL", db_path, mode)
+
+
 def _describe(heads: tuple[str, ...]) -> str:
     return ", ".join(heads) if heads else "none"
 
@@ -150,6 +168,7 @@ def run(
         return 1
     if not pending:
         logger.info("Database schema is current at %s; no migrations to apply", EXPECTED_SCHEMA_REVISION)
+        enable_wal(db_path)
         return 0
     logger.info("Pending migrations for %s: %s", db_path, ", ".join(pending))
 
@@ -184,6 +203,7 @@ def run(
         return 1
 
     logger.info("Database migrated to %s", EXPECTED_SCHEMA_REVISION)
+    enable_wal(db_path)
     return 0
 
 

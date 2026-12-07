@@ -119,6 +119,23 @@ def test_no_backup_when_nothing_is_pending(db_file, data_dir, settings):
     assert _backups(data_dir) == []
 
 
+def _journal_mode(path):
+    with closing(sqlite3.connect(path)) as conn:
+        return conn.execute("PRAGMA journal_mode").fetchone()[0]
+
+
+@pytest.mark.parametrize("start", ["new-install", "already-current"])
+def test_the_migrate_step_leaves_the_database_in_wal_mode(db_file, settings, start):
+    if start == "already-current":
+        _migrate_to(db_file, "head")
+        assert _journal_mode(db_file) == "delete"
+
+    assert run(settings, now=lambda: NOW) == 0
+
+    # WAL is stored in the file, so Web_Workers starting together find it set instead of racing to set it.
+    assert _journal_mode(db_file) == "wal"
+
+
 def test_failed_upgrade_restores_the_backup_and_exits_non_zero(db_file, data_dir, settings, caplog):
     _migrate_to(db_file, PREVIOUS_REVISION)
     _seed_probe(db_file, PROBE_ROWS)

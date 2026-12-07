@@ -10,7 +10,7 @@ from sqlalchemy.orm import Session
 from app import render
 from app.auth import SESSION_LIFETIME, authenticate, create_session, invalidate_session
 from app.constants import SESSION_COOKIE_NAME
-from app.security import issue_pre_session_token, set_pre_session_cookie
+from app.security import clear_pre_session_cookie, issue_pre_session_token, set_pre_session_cookie
 from app.session_gate import SIGN_IN_PATH
 from services.database_utils import run_write
 
@@ -88,6 +88,7 @@ def sign_in_submit(
         return render(request, SIGN_IN_TEMPLATE, {"username": username, "error": message})
     response = RedirectResponse("/", status_code=303)
     set_session_cookie(request, response, token)
+    clear_pre_session_cookie(request, response)
     return response
 
 

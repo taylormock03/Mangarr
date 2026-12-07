@@ -167,8 +167,8 @@ def _add_api_docs(app: FastAPI) -> None:
         return get_redoc_html(openapi_url=OPENAPI_PATH, title=f"{app.title} API reference")
 
 
-def create_app(config: Settings, services: AppServices) -> FastAPI:
-    """Build the Web_App around ``config`` and the web-safe ``services``."""
+def create_app(config: Settings, services: AppServices, *, secret_key: bytes) -> FastAPI:
+    """Build the Web_App around ``config``, the web-safe ``services`` and the loaded Secret_Key."""
     # Deferred for the same reason as the routers: these modules may import from the app package.
     from app import security, session_gate, worker_banner
 
@@ -176,6 +176,8 @@ def create_app(config: Settings, services: AppServices) -> FastAPI:
     app = FastAPI(title="Mangarr", docs_url=None, redoc_url=None, openapi_url=None)
     app.state.config = config
     app.state.services = services
+    # Signs the CSRF_Tokens of the anonymous forms, which have no Session to hold one.
+    app.state.secret_key = secret_key
     app.state.templates = create_templates()
 
     app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")

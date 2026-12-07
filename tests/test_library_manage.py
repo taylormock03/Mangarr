@@ -355,19 +355,22 @@ def test_rename_onto_an_unowned_folder_appends_the_id_prefix(factory, library_ro
     assert (library_root / "Stray (abcdef12)" / "Stray (abcdef12) Vol. 1.epub").exists()
 
 
-def test_rename_conflicts_when_the_suffixed_name_is_taken_too(factory, library_root):
+@pytest.mark.parametrize("numbered_taken", [0, 2], ids=["first-number", "next-free-number"])
+def test_rename_takes_a_numbered_name_when_the_suffixed_name_is_taken_too(factory, library_root, numbered_taken):
     _add_manga(factory, library_root, "Taken", mangadex_id=OTHER_MANGADEX_ID, labels=("1",))
     (library_root / "Taken (abcdef12)").mkdir()
-    manga_id = _add_manga(factory, library_root, "Blue Sky", labels=("1",))
+    for number in range(2, 2 + numbered_taken):
+        (library_root / f"Taken (abcdef12) ({number})").mkdir()
+    manga_id = _add_manga(factory, library_root, "Blue Sky", labels=("1",), cover=False)
     _set_custom_title(factory, manga_id, "Taken")
-    before = _tree(library_root)
-    stored = _manga(factory, manga_id)
+    expected = f"Taken (abcdef12) ({2 + numbered_taken})"
 
-    with pytest.raises(ConflictError):
-        apply_rename(manga_id, session_factory=factory)
+    outcome = apply_rename(manga_id, session_factory=factory)
 
-    assert _tree(library_root) == before
-    assert _manga(factory, manga_id) == stored
+    assert outcome.folder == expected
+    assert (library_root / expected / f"{expected} Vol. 1.epub").read_bytes() == b"volume 1"
+    assert _tree(library_root / "Taken (abcdef12)") == []
+    assert _manga(factory, manga_id)["files"] == {"1": f"{expected}/{expected} Vol. 1.epub"}
 
 
 @pytest.mark.parametrize("failing_call", [1, 2, 3, 4], ids=["folder", "file-1", "file-2", "file-3"])

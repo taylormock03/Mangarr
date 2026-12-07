@@ -64,17 +64,32 @@ def test_heartbeat_is_not_written_before_ten_seconds_pass(db_session_factory, fa
     assert _row(db_session_factory).last_seen_at == first + timedelta(seconds=10)
 
 
-def test_three_second_polls_write_on_the_first_poll_after_ten_seconds(db_session_factory, fake_clock):
+def test_three_second_polls_write_on_the_last_poll_before_the_beat_turns_ten_seconds_old(
+    db_session_factory, fake_clock
+):
     beat = Heartbeat(db_session_factory)
     written = []
 
     for _ in range(40):
-        if beat.touch_if_due(fake_clock.now(), "download_job"):
+        if beat.touch_if_due(fake_clock.now(), "download_job", within=timedelta(seconds=3)):
             written.append(fake_clock.now())
         fake_clock.advance(3)
 
     gaps = {later - earlier for earlier, later in zip(written, written[1:])}
-    assert gaps == {timedelta(seconds=12)}
+    assert gaps == {timedelta(seconds=9)}
+
+
+def test_a_check_whose_next_one_lands_exactly_on_ten_seconds_leaves_the_beat_to_it(db_session_factory, fake_clock):
+    beat = Heartbeat(db_session_factory)
+    written = []
+
+    for _ in range(31):
+        if beat.touch_if_due(fake_clock.now(), "idle", within=timedelta(seconds=1)):
+            written.append(fake_clock.now())
+        fake_clock.advance(1)
+
+    gaps = {later - earlier for earlier, later in zip(written, written[1:])}
+    assert gaps == {timedelta(seconds=10)}
 
 
 def test_stored_values_identify_this_worker_process(db_session_factory, fake_clock):

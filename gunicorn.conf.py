@@ -11,6 +11,7 @@ from config.settings import load_settings  # noqa: E402
 
 _settings = load_settings()
 
+wsgi_app = "main:create_web_app()"
 worker_class = "uvicorn_worker.UvicornWorker"
 workers = _settings.web_workers
 bind = f"0.0.0.0:{_settings.port}"

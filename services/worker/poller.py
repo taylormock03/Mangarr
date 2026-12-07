@@ -15,6 +15,7 @@ from services.worker.heartbeat import Heartbeat
 
 logger = logging.getLogger(__name__)
 
+POLL_INTERVAL_SECONDS = 3
 REQUEST_RETENTION_DAYS = 7
 CLEANUP_INTERVAL = timedelta(days=1)
 
@@ -61,7 +62,8 @@ class Poller:
 
     async def step(self, now: datetime) -> None:
         """Run one poll iteration; a failing part is logged and the rest still runs."""
-        self.touch_heartbeat(now)
+        # The next check is the next poll, so a beat that would be overdue by then is written now.
+        self.touch_heartbeat(now, timedelta(seconds=POLL_INTERVAL_SECONDS))
         await self._run_poll_hooks(now)
         job_handler = registry.get_job_handler()
         await self._check_cancel(job_handler, now)
@@ -69,11 +71,12 @@ class Poller:
         await self._process_next_request(now)
         self._cleanup_if_due(now)
 
-    def touch_heartbeat(self, now: datetime) -> bool:
-        """Write the Worker_Heartbeat when it is due; return whether a write happened."""
+    def touch_heartbeat(self, now: datetime, next_check_in: timedelta = timedelta(0)) -> bool:
+        """Write the Worker_Heartbeat when it is due now or would be overdue at the next check, which
+        comes ``next_check_in`` from now; return whether a write happened."""
         try:
             # Checked first so the activity lookup only runs when a write will follow.
-            if not self._heartbeat.is_due(now):
+            if not self._heartbeat.is_due(now, next_check_in):
                 return False
             return self._heartbeat.touch(now, self.current_activity())
         except Exception:

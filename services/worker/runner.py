@@ -5,8 +5,8 @@ import asyncio
 import logging
 import signal
 import time
-from datetime import datetime, timezone
-from typing import Optional
+from datetime import datetime, timedelta, timezone
+from typing import Any, Callable, Optional
 
 from sqlalchemy.orm import sessionmaker
 
@@ -15,12 +15,11 @@ from services.database_utils import read_settings_snapshot, run_write
 from services.interfaces import WorkerContext
 from services.worker import registry
 from services.worker.lock import worker_lock
-from services.worker.poller import Poller, call
+from services.worker.poller import POLL_INTERVAL_SECONDS, Poller, call
 from services.worker.priority import apply_priority
 
 logger = logging.getLogger(__name__)
 
-POLL_INTERVAL_SECONDS = 3
 # How often a poll iteration that is still running gets a heartbeat check, in real seconds.
 HEARTBEAT_KEEPALIVE_SECONDS = 1.0
 STOP_TIMEOUT_SECONDS = 5.0
@@ -52,8 +51,10 @@ class WorkerRunner:
         ctx: WorkerContext,
         session_factory: Optional[sessionmaker] = None,
         poller: Optional[Poller] = None,
+        after_stop: Optional[Callable[[WorkerContext], Any]] = None,
     ) -> None:
         self.ctx = ctx
+        self._after_stop = after_stop
         self.clock = ctx.clock if ctx.clock is not None else _SystemClock()
         self.poller = poller or Poller(ctx, session_factory)
         self._session_factory = session_factory
@@ -99,9 +100,18 @@ class WorkerRunner:
         finally:
             try:
                 self._drain(loop)
+                if self._after_stop is not None:
+                    loop.run_until_complete(self._run_after_stop())
             finally:
                 asyncio.set_event_loop(None)
                 loop.close()
+
+    async def _run_after_stop(self) -> None:
+        # After the drain, so work the stop cut short (such as a scheduled check) no longer uses what this releases.
+        try:
+            await asyncio.wait_for(call(self._after_stop, self.ctx), timeout=max(self._remaining(), 0.1))
+        except Exception:
+            logger.exception("After-stop step %s failed", getattr(self._after_stop, "__qualname__", self._after_stop))
 
     async def _serve(self) -> int:
         self._stop = asyncio.Event()
@@ -156,11 +166,13 @@ class WorkerRunner:
                     await asyncio.wait({step}, timeout=STEP_CANCEL_SECONDS)
                     return
                 # A long request handler holds up the iteration, and the heartbeat must not go stale meanwhile.
-                self.poller.touch_heartbeat(self.clock.now())
+                self.poller.touch_heartbeat(self.clock.now(), timedelta(seconds=HEARTBEAT_KEEPALIVE_SECONDS))
         finally:
             stop_wait.cancel()
         if not step.cancelled() and step.exception() is not None:
             logger.error("A poll iteration failed", exc_info=step.exception())
+        # The iteration may have used up the margin its first check allowed, and the next check is a poll away.
+        self.poller.touch_heartbeat(self.clock.now(), timedelta(seconds=POLL_INTERVAL_SECONDS))
 
     async def _sleep(self, seconds: float) -> None:
         sleeper = asyncio.ensure_future(self._clock_sleep(seconds))
@@ -231,6 +243,14 @@ class WorkerRunner:
         self.request_stop()
 
 
-def run(ctx: WorkerContext, *, session_factory: Optional[sessionmaker] = None) -> int:
-    """Run the Background_Worker with ``ctx`` until a stop signal; return the exit code."""
-    return WorkerRunner(ctx, session_factory=session_factory).run()
+def run(
+    ctx: WorkerContext,
+    *,
+    session_factory: Optional[sessionmaker] = None,
+    after_stop: Optional[Callable[[WorkerContext], Any]] = None,
+) -> int:
+    """Run the Background_Worker with ``ctx`` until a stop signal and return the exit code.
+
+    ``after_stop(ctx)`` runs last, once the Scheduler is shut down and every leftover task has ended.
+    """
+    return WorkerRunner(ctx, session_factory=session_factory, after_stop=after_stop).run()

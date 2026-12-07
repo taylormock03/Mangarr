@@ -14,8 +14,9 @@ from app import constants, error_response, render
 from app.dependencies import current_user, get_db, get_settings, is_htmx
 from app.routers.library_dashboard import LIBRARY_COVER
 from app.validators import CUSTOM_TITLE_MAX, is_uuid
-from models.models import Chapter, Manga, User, UserMangaHistory, Volume, utc_now
+from models.models import Chapter, DownloadJob, Manga, User, UserMangaHistory, Volume, utc_now
 from services.database_utils import run_write
+from services.download_manager import ACTIVE_STATES
 from services.file_registration import refresh_file_states
 from services.interfaces import SettingsSnapshot
 from services.library_common import (
@@ -34,6 +35,10 @@ MANGA_DETAIL_PARTS = "/manga/{manga_id}/parts"
 # The HX-Trigger events the page's actions send; matched by value so this page does not import those routers.
 MANGA_CHANGED_EVENT = "manga-changed"
 JOBS_CHANGED_EVENT = "download-jobs-changed"
+# Same cadence as the activity page's job list.
+PARTS_REFRESH_SECONDS = 5
+# htmx's status for "stop polling this element".
+HTMX_STOP_POLLING = 286
 
 DETAIL_TEMPLATE = "manga/detail.html"
 CHAPTERS_TEMPLATE = "manga/_chapters.html"
@@ -127,6 +132,10 @@ def _page_context(db: Session, manga: Manga, settings: SettingsSnapshot) -> dict
         select(func.count(Chapter.id)).where(Chapter.manga_id == manga.id, _in_language(settings))
     )
     title = display_title(manga, settings)
+    # The Background_Worker changes volumes only while it has a job of this manga.
+    downloading = db.scalar(
+        select(DownloadJob.id).where(DownloadJob.manga_id == manga.id, DownloadJob.state.in_(ACTIVE_STATES)).limit(1)
+    )
     return {
         "manga": manga,
         "title": title,
@@ -151,6 +160,8 @@ def _page_context(db: Session, manga: Manga, settings: SettingsSnapshot) -> dict
         "parts_url": MANGA_DETAIL_PARTS.format(manga_id=manga.id),
         "manga_changed_event": MANGA_CHANGED_EVENT,
         "jobs_changed_event": JOBS_CHANGED_EVENT,
+        "polling": downloading is not None,
+        "refresh_seconds": PARTS_REFRESH_SECONDS,
     }
 
 
@@ -184,8 +195,9 @@ def manga_detail(
     MANGA_DETAIL_PARTS,
     summary="Refreshed parts of a manga detail page",
     description=(
-        "Used by a manga's page after one of its actions changes the manga or queues a download, so the "
-        "title, format, forms and volume states and buttons on the page show the change without a reload."
+        "Used by a manga's page after one of its actions changes the manga or queues a download, and "
+        "every few seconds while a download of the manga is queued or running, so the title, format, forms "
+        "and volume states and buttons on the page show the change without a reload."
     ),
 )
 def manga_detail_parts(
@@ -194,8 +206,9 @@ def manga_detail_parts(
     volumes_only: bool = Query(
         False,
         description=(
-            "Used by the manga's page when a download changes. A download changes only the volumes, and "
-            "refreshing the page's forms as well would discard anything typed into them."
+            "Used by the manga's page when a download changes or while one is in progress. A download "
+            "changes only the volumes, and refreshing the page's forms as well would discard anything typed "
+            "into them."
         ),
     ),
     db: Session = Depends(get_db),
@@ -203,8 +216,8 @@ def manga_detail_parts(
 ) -> Response:
     manga = db.get(Manga, manga_id)
     if manga is None:
-        # A manga deleted from its own page: 204 is never swapped, so the deletion notice stays.
-        return Response(status_code=204)
+        # A manga deleted from its own page: polling stops, and the empty body leaves the deletion notice.
+        return Response(status_code=HTMX_STOP_POLLING)
     refresh_file_states(manga)
     return render(request, PARTS_TEMPLATE, {**_page_context(db, manga, settings), "volumes_only": volumes_only})
 

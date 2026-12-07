@@ -37,7 +37,14 @@ from app.session_gate import SETUP_PATH, SIGN_IN_PATH
 from config.settings import load_settings
 from models.models import User, UserSession
 from services.database_utils import read_settings_snapshot, session_scope
-from tests.fixtures.web import ADMIN, STANDARD, TEST_PASSWORD, create_signed_in_user, hash_session_token
+from tests.fixtures.web import (
+    ADMIN,
+    STANDARD,
+    TEST_PASSWORD,
+    TEST_SECRET_KEY,
+    create_signed_in_user,
+    hash_session_token,
+)
 
 HTMX = {"HX-Request": "true"}
 SESSION_MAX_AGE = str(7 * 24 * 60 * 60)
@@ -274,7 +281,11 @@ def account(db_session_factory):
 
 @pytest.fixture
 def secure_app(tmp_dir, db_session_factory, web_services):
-    return create_app(load_settings({"MANGARR_DATA_DIR": str(tmp_dir), "MANGARR_SECURE_COOKIES": "true"}), web_services)
+    return create_app(
+        load_settings({"MANGARR_DATA_DIR": str(tmp_dir), "MANGARR_SECURE_COOKIES": "true"}),
+        web_services,
+        secret_key=TEST_SECRET_KEY,
+    )
 
 
 def test_sign_in_sets_an_http_only_lax_session_cookie_for_seven_days(web_client, account, db_session_factory):
@@ -359,10 +370,15 @@ def _forged_submission(web_client, path: str, data: dict, forgery: str):
     elif forgery == "other-browser":
         # A token the attacker obtained in their own browser, sent from the victim's.
         data[CSRF_FORM_FIELD] = _pre_session_token(web_client(None))
+    elif forgery == "planted":
+        # A matching cookie and form token made up by a page that can set cookies for this host.
+        planted = secrets.token_urlsafe(32)
+        client.cookies.set(PRE_SESSION_COOKIE_NAME, planted)
+        data[CSRF_FORM_FIELD] = planted
     return client.post(path, data=data, follow_redirects=False)
 
 
-FORGERIES = ["missing", "wrong", "other-browser"]
+FORGERIES = ["missing", "wrong", "other-browser", "planted"]
 
 
 @pytest.mark.parametrize("forgery", FORGERIES)
@@ -411,6 +427,28 @@ def test_a_rejected_setup_can_be_corrected_from_the_redisplayed_form(web_client,
     assert rejected.status_code == 200
     assert corrected.status_code == 303
     assert _user_count(db_session_factory) == 1
+
+
+@pytest.mark.parametrize("path", [SIGN_IN_PATH, SETUP_PATH])
+def test_a_successful_sign_in_or_setup_clears_the_pre_session_cookie(web_client, db_session_factory, path):
+    if path == SIGN_IN_PATH:
+        create_signed_in_user(db_session_factory, STANDARD, "reader")
+        data = {"username": "reader", "password": TEST_PASSWORD}
+    else:
+        data = _setup_form()
+    client = web_client(None)
+
+    response = _post(client, path, data)
+
+    assert response.status_code == 303
+    _session_cookie(response)
+    cookie = _session_cookie(response, PRE_SESSION_COOKIE_NAME)
+    assert (cookie["value"], cookie["max-age"]) == ("", "0")
+    # The attributes match the ones it was set with, or a browser may keep the cookie.
+    assert cookie["path"] == "/"
+    assert cookie["samesite"].lower() == "strict"
+    assert "httponly" in cookie
+    assert PRE_SESSION_COOKIE_NAME not in client.cookies
 
 
 def test_the_pre_session_token_is_compared_in_constant_time(web_client, account, monkeypatch):

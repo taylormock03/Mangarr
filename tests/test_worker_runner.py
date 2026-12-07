@@ -382,11 +382,11 @@ def test_heartbeat_keeps_its_cadence_and_activity_through_a_long_job(db_session_
     def poll(c, now):
         steps.append(now)
         index = len(steps) - 1
-        if index == 6:
+        if index == 5:
             job.phase = "Converting"
-        elif index == 9:
+        elif index == 8:
             job.release.set()
-        elif index == 13:
+        elif index == 10:
             runner.request_stop()
 
     registry.register_poll_hook(poll)
@@ -394,13 +394,14 @@ def test_heartbeat_keeps_its_cadence_and_activity_through_a_long_job(db_session_
 
     assert runner.run() == EXIT_OK
 
-    # On 3-second polls the 10-second heartbeat lands on every fourth poll.
+    # On 3-second polls the poll at 9 seconds is the last one before the beat would turn 10 seconds old.
     assert stored == [
         (start, "idle"),
-        (start + timedelta(seconds=12), "Downloading Blue Sky"),
-        (start + timedelta(seconds=24), "Converting Blue Sky"),
-        (start + timedelta(seconds=36), "idle"),
+        (start + timedelta(seconds=9), "Downloading Blue Sky"),
+        (start + timedelta(seconds=18), "Converting Blue Sky"),
+        (start + timedelta(seconds=27), "idle"),
     ]
+    assert all(later - earlier <= timedelta(seconds=10) for (earlier, _), (later, _) in zip(stored, stored[1:]))
 
 
 async def test_heartbeat_reports_a_long_update_check_run(db_session_factory, fake_clock, tmp_dir):
@@ -420,8 +421,9 @@ async def test_heartbeat_reports_a_long_update_check_run(db_session_factory, fak
 
     assert stored == [
         (start, ACTIVITY_UPDATE_CHECK),
-        (start + timedelta(seconds=12), ACTIVITY_UPDATE_CHECK),
-        (start + timedelta(seconds=24), "idle"),
+        (start + timedelta(seconds=9), ACTIVITY_UPDATE_CHECK),
+        (start + timedelta(seconds=18), ACTIVITY_UPDATE_CHECK),
+        (start + timedelta(seconds=27), "idle"),
     ]
 
 
@@ -457,6 +459,57 @@ def test_heartbeat_stays_fresh_while_a_request_handler_holds_up_the_poll(
 
     assert seen == [True, True, True]
     assert _request(db_session_factory, req.id).state == "completed"
+
+
+def test_heartbeat_is_written_when_a_long_poll_ends_shortly_before_the_beat_turns_ten_seconds_old(
+    db_session_factory, fake_clock, tmp_dir, monkeypatch
+):
+    # A shorter keepalive keeps the test fast; the fake clock decides when a beat is due.
+    monkeypatch.setattr(runner_mod, "HEARTBEAT_KEEPALIVE_SECONDS", 0.02)
+    _seed_settings(db_session_factory)
+    runner = WorkerRunner(_ctx(tmp_dir, fake_clock), session_factory=db_session_factory)
+    stored = _record_touches(runner.poller.heartbeat, db_session_factory)
+    checks = []
+    real_check = runner.poller.touch_heartbeat
+
+    def check(now, next_check_in=timedelta(0)):
+        checks.append(now)
+        return real_check(now, next_check_in)
+
+    runner.poller.touch_heartbeat = check
+
+    async def slow_rename(req, c):
+        # Picked up by the poll at 6 seconds; keepalive checks run at 7, 8 and 9, and the request ends at 9.5.
+        for _ in range(3):
+            fake_clock.advance(1)
+            seen = len(checks)
+            deadline = time.monotonic() + 2
+            while len(checks) == seen and time.monotonic() < deadline:
+                await asyncio.sleep(0.005)
+        fake_clock.advance(0.5)
+        worker_requests.finish(
+            req, worker_requests.STATE_COMPLETED, "Renamed", now=fake_clock.now(), session_factory=db_session_factory
+        )
+
+    polls = []
+
+    def poll(c, now):
+        polls.append(now)
+        if len(polls) == 3:
+            worker_requests.create(worker_requests.KIND_RENAME, 1, session_factory=db_session_factory)
+        elif len(polls) == 4:
+            runner.request_stop()
+
+    registry.register_request_handler(worker_requests.KIND_RENAME, slow_rename)
+    registry.register_poll_hook(poll)
+    start = fake_clock.now()
+
+    assert runner.run() == EXIT_OK
+
+    assert polls[-1] == start + timedelta(seconds=12.5)
+    written = [at for at, _ in stored]
+    assert written == [start, start + timedelta(seconds=9.5)]
+    assert all(later - earlier <= timedelta(seconds=10) for earlier, later in zip(written, written[1:] + polls[-1:]))
 
 
 # --- Daily cleanup ------------------------------------------------------------

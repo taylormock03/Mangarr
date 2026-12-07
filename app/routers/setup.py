@@ -11,7 +11,7 @@ from sqlalchemy.orm import Session
 from app import error_response, render
 from app.auth import create_session, hash_password
 from app.routers.auth_routes import set_session_cookie
-from app.security import issue_pre_session_token, set_pre_session_cookie
+from app.security import clear_pre_session_cookie, issue_pre_session_token, set_pre_session_cookie
 from app.session_gate import SETUP_PATH
 from app.validators import ValidationError, validate_password, validate_username
 from models.models import User
@@ -105,4 +105,5 @@ def setup_submit(
         return _not_found(request)
     response = RedirectResponse("/", status_code=303)
     set_session_cookie(request, response, token)
+    clear_pre_session_cookie(request, response)
     return response

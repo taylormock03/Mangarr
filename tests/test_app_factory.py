@@ -20,7 +20,7 @@ from app.validators import ValidationError
 from models.models import AppSettings, User
 from services.database_utils import run_write
 from services.errors import DatabaseBusyError
-from tests.fixtures.web import create_signed_in_user
+from tests.fixtures.web import TEST_SECRET_KEY, create_signed_in_user
 
 ROUTER_MODULES = (
     "setup",
@@ -115,7 +115,7 @@ def test_create_app_registers_every_router_module(monkeypatch, db_session_factor
 
     # The routers are still empty, so app.routes cannot show which ones were included.
     monkeypatch.setattr(FastAPI, "include_router", recording_include_router)
-    create_app(web_config, web_services)
+    create_app(web_config, web_services, secret_key=TEST_SECRET_KEY)
 
     for name in ROUTER_MODULES:
         module = importlib.import_module(f"app.routers.{name}")
@@ -237,7 +237,7 @@ def test_settings_are_read_fresh_on_every_request(probe_app, web_client, db_sess
 
 def test_settings_save_reaches_every_web_worker(db_session_factory, web_config, web_services):
     # Two apps over one database stand in for two Web_Worker processes.
-    workers = [create_app(web_config, web_services) for _ in range(2)]
+    workers = [create_app(web_config, web_services, secret_key=TEST_SECRET_KEY) for _ in range(2)]
     for worker in workers:
 
         @worker.get("/probe/settings")

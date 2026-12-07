@@ -29,6 +29,8 @@ from tests.fakes import FakeCoverCache, FakeDownloadQueue, FakeMangaDexClient
 ADMIN = "admin"
 STANDARD = "standard"
 TEST_PASSWORD = "mangarr-test-password"
+# Stands in for the Secret_Key that create_web_app() loads from the Data_Directory.
+TEST_SECRET_KEY = b"mangarr-test-secret-key-0123456789"
 SESSION_LIFETIME = timedelta(days=7)
 
 
@@ -101,7 +103,7 @@ def web_services() -> AppServices:
 
 @pytest.fixture
 def web_app(db_session_factory, web_config, web_services) -> FastAPI:
-    return create_app(web_config, web_services)
+    return create_app(web_config, web_services, secret_key=TEST_SECRET_KEY)
 
 
 @pytest.fixture

@@ -40,16 +40,17 @@ class Heartbeat:
         self._interval = interval
         self._last_touch: Optional[datetime] = None
 
-    def is_due(self, now: datetime) -> bool:
+    def is_due(self, now: datetime, within: timedelta = timedelta(0)) -> bool:
+        """Whether the interval has passed, or will have passed before a check ``within`` from now."""
         if self._last_touch is None:
             return True
         elapsed = _naive_utc(now) - self._last_touch
         # A clock stepped backwards must not freeze the heartbeat until it catches up.
-        return elapsed < timedelta(0) or elapsed >= self._interval
+        return elapsed < timedelta(0) or elapsed >= self._interval or elapsed + within > self._interval
 
-    def touch_if_due(self, now: datetime, activity: Optional[str] = None) -> bool:
-        """Write the heartbeat when the interval has passed; return whether a write happened."""
-        if not self.is_due(now):
+    def touch_if_due(self, now: datetime, activity: Optional[str] = None, within: timedelta = timedelta(0)) -> bool:
+        """Write the heartbeat when ``is_due``; return whether a write happened."""
+        if not self.is_due(now, within):
             return False
         return self.touch(now, activity)
 

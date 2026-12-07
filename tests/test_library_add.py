@@ -373,6 +373,21 @@ async def test_add_avoids_a_folder_on_disk_that_no_manga_owns(db_session_factory
     assert sorted(path.name for path in stray.iterdir()) == ["notes.txt"]
 
 
+async def test_add_takes_a_numbered_folder_when_the_suffixed_name_is_on_disk_too(
+    db_session_factory, user, client, settings, queue
+):
+    suffixed = f"Blue Sky ({MANGA_ID[:8]})"
+    for name in ("Blue Sky", suffixed, f"{suffixed} (2)"):
+        (Path(settings.library_root) / name).mkdir(parents=True)
+
+    result = await _add(MANGA_ID, user, client, settings, queue, db_session_factory)
+
+    assert result.outcome == library_add.OUTCOME_ADDED
+    manga, _, _ = _load(db_session_factory, result.manga_id)
+    assert manga.folder_name == f"{suffixed} (3)"
+    assert manga.cover_path == f"{suffixed} (3)/cover.png"
+
+
 async def test_re_adding_a_manga_deleted_without_its_files_gets_a_new_folder(
     db_session_factory, user, client, settings, queue
 ):

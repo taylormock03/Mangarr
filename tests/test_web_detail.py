@@ -22,7 +22,7 @@ from app.routers.manga_detail import (
     MANGA_VOLUME_CHAPTERS,
     VOLUME_NOT_FOUND_MESSAGE,
 )
-from models.models import AppSettings, Chapter, Manga, UserMangaHistory, Volume, utc_now
+from models.models import AppSettings, Chapter, DownloadJob, Manga, UserMangaHistory, Volume, utc_now
 from tests.fixtures.web import STANDARD
 
 HTMX = {"HX-Request": "true"}
@@ -644,7 +644,8 @@ def test_a_download_change_refreshes_only_the_volumes(web_client, two_volume_man
 
     assert response.status_code == 200
     parts = oob_parts(response.text)
-    assert set(parts) == {f"volume-{ids[label]}-{kind}" for label in ("1", "2") for kind in ("facts", "actions")}
+    volume_parts = {f"volume-{ids[label]}-{kind}" for label in ("1", "2") for kind in ("facts", "actions")}
+    assert set(parts) == volume_parts | {DOWNLOAD_POLL_ID}
     assert "Queued" in parts[f"volume-{ids['2']}-facts"].text
     assert "Downloaded" in parts[f"volume-{ids['1']}-facts"].text
     assert "Delete file" in parts[f"volume-{ids['1']}-actions"].text
@@ -669,8 +670,128 @@ def test_refreshing_after_the_manga_was_deleted_changes_nothing_on_the_page(web_
 
     response = web_client().get(MANGA_DETAIL_PARTS.format(manga_id=manga_id), headers=HTMX)
 
-    # 204 is never swapped, so the "deleted" notice the delete action left stays in place.
-    assert response.status_code == 204
+    # Every caller swaps nothing, so the "deleted" notice the delete action left stays in place.
+    assert response.status_code == 286
+    assert response.text == ""
+
+
+# Refresh while the Background_Worker works on the manga's downloads
+
+
+DOWNLOAD_POLL_ID = "manga-download-poll"
+
+
+def download_poll(node: Node) -> Node:
+    (poll,) = node.find_all(lambda child: child.attrs.get("id") == DOWNLOAD_POLL_ID)
+    return poll
+
+
+def assert_polls_the_volumes(poll: Node, manga_id: int) -> None:
+    assert re.fullmatch(r"every \d+s", poll.attrs.get("hx-trigger", "")), poll.attrs
+    assert poll.attrs["hx-get"] == f"{MANGA_DETAIL_PARTS.format(manga_id=manga_id)}?volumes_only=true"
+    assert poll.attrs["hx-swap"] == "none"
+
+
+def assert_not_polling(poll: Node) -> None:
+    assert "hx-trigger" not in poll.attrs and "hx-get" not in poll.attrs, poll.attrs
+
+
+def add_job(factory, manga_id: int, state: str) -> int:
+    with factory() as session:
+        job = DownloadJob(manga_id=manga_id, scope="one", volume_labels=["2"], state=state)
+        session.add(job)
+        session.commit()
+        return job.id
+
+
+@pytest.mark.parametrize("state", ["queued", "downloading", "converting"])
+def test_the_page_polls_its_volumes_while_a_download_of_the_manga_is_active(
+    web_client, two_volume_manga, db_session_factory, state
+):
+    manga_id, _ = two_volume_manga
+    add_job(db_session_factory, manga_id, state)
+
+    page = parse(web_client().get(detail_url(manga_id)).text)
+
+    assert_polls_the_volumes(download_poll(page), manga_id)
+
+
+@pytest.mark.parametrize("state", [None, "completed", "failed", "cancelled", "other-manga"])
+def test_the_page_does_not_poll_without_an_active_download_of_the_manga(
+    web_client, two_volume_manga, add_manga, db_session_factory, state
+):
+    manga_id, _ = two_volume_manga
+    if state == "other-manga":
+        other = add_manga(title="Red Sea", titles={"en": "Red Sea"}, folder_name="Red Sea")
+        add_job(db_session_factory, other, "downloading")
+    elif state is not None:
+        add_job(db_session_factory, manga_id, state)
+
+    page = parse(web_client().get(detail_url(manga_id)).text)
+
+    assert_not_polling(download_poll(page))
+
+
+def test_polling_shows_a_download_the_worker_finished_and_then_stops(
+    web_client, two_volume_manga, library_root, db_session_factory
+):
+    manga_id, ids = two_volume_manga
+    job_id = add_job(db_session_factory, manga_id, "downloading")
+    with db_session_factory() as session:
+        session.get(Volume, ids["2"]).file_state = "queued"
+        session.commit()
+    client = web_client()
+    url = download_poll(parse(client.get(detail_url(manga_id)).text)).attrs["hx-get"]
+
+    still_running = oob_parts(client.get(url, headers=HTMX).text)
+    assert "Queued" in still_running[f"volume-{ids['2']}-facts"].text
+    assert_polls_the_volumes(still_running[DOWNLOAD_POLL_ID], manga_id)
+
+    # The Background_Worker finishes the job and links the file.
+    (library_root / "Blue Sky" / "Blue Sky Vol. 2.cbz").write_bytes(b"x")
+    with db_session_factory() as session:
+        session.get(DownloadJob, job_id).state = "completed"
+        volume = session.get(Volume, ids["2"])
+        volume.file_state, volume.file_path, volume.file_format = "downloaded", "Blue Sky/Blue Sky Vol. 2.cbz", "cbz"
+        session.commit()
+    finished = oob_parts(client.get(url, headers=HTMX).text)
+
+    assert "Downloaded" in finished[f"volume-{ids['2']}-facts"].text
+    assert "Delete file" in finished[f"volume-{ids['2']}-actions"].text
+    assert_not_polling(finished[DOWNLOAD_POLL_ID])
+
+
+def test_a_download_queued_from_the_page_starts_polling(web_client, two_volume_manga, db_session_factory):
+    manga_id, _ = two_volume_manga
+    client = web_client()
+    page = parse(client.get(detail_url(manga_id)).text)
+    assert_not_polling(download_poll(page))
+    add_job(db_session_factory, manga_id, "queued")
+
+    parts = oob_parts(client.get(listener_for(page, JOBS_CHANGED_EVENT).attrs["hx-get"], headers=HTMX).text)
+
+    assert_polls_the_volumes(parts[DOWNLOAD_POLL_ID], manga_id)
+
+
+def test_deleting_the_manga_from_its_page_during_a_download_stops_the_polling(
+    web_client, two_volume_manga, db_session_factory
+):
+    manga_id, _ = two_volume_manga
+    add_job(db_session_factory, manga_id, "queued")
+    client = web_client()
+    page = parse(client.get(detail_url(manga_id)).text)
+    poll = download_poll(page)
+    assert_polls_the_volumes(poll, manga_id)
+    delete_form = page.find(lambda node: node.tag == "form" and node.text == "Delete manga")
+
+    deleted = client.post(delete_form.attrs["hx-post"], data={"confirm": "yes"}, headers=HTMX)
+
+    assert "Cancelled 1 queued download." in deleted.text
+    # The deletion swaps only the manage panel, so the poll element stays and fires once more.
+    assert DOWNLOAD_POLL_ID not in deleted.text
+    response = client.get(poll.attrs["hx-get"], headers=HTMX)
+    # 286 is htmx's signal to stop polling the element.
+    assert response.status_code == 286
     assert response.text == ""
 
 

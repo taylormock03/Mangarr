@@ -10,6 +10,7 @@ from sqlalchemy.orm import Session
 from app import render
 from app.auth import SESSION_LIFETIME, authenticate, create_session, invalidate_session
 from app.constants import SESSION_COOKIE_NAME
+from app.security import issue_pre_session_token, set_pre_session_cookie
 from app.session_gate import SIGN_IN_PATH
 from services.database_utils import run_write
 
@@ -51,7 +52,10 @@ def _client_ip(request: Request) -> Optional[str]:
 def sign_in_form(request: Request) -> Response:
     if getattr(request.state, "user", None) is not None:
         return RedirectResponse("/", status_code=303)
-    return render(request, SIGN_IN_TEMPLATE, {"username": ""})
+    token = issue_pre_session_token(request)
+    response = render(request, SIGN_IN_TEMPLATE, {"username": ""})
+    set_pre_session_cookie(request, response, token)
+    return response
 
 
 @router.post(

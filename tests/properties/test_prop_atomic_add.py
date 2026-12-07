@@ -1,5 +1,6 @@
 """A manga add that fails at any step leaves the Database exactly as it was before."""
 import asyncio
+import shutil
 import sqlite3
 from datetime import datetime, timedelta
 
@@ -220,6 +221,8 @@ def _caused_by(exc, expected):
 @given(scenario=_scenarios())
 def test_failed_add_leaves_database_unchanged(db_session_factory, tmp_dir, scenario):
     user_id = _reset(db_session_factory)
+    # Folders from earlier examples belong to no record once the database is emptied, and adds avoid those.
+    shutil.rmtree(tmp_dir / "library", ignore_errors=True)
     if not scenario["user_is_set"]:
         user_id = None
     snapshot = make_settings(

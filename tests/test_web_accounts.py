@@ -2,14 +2,25 @@
 password change and the security headers, through the real app factory and session gate."""
 from __future__ import annotations
 
+import hmac
+import re
+import secrets
 from typing import Optional
 
 import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import func, select
 
-from app import auth, create_app
-from app.constants import CSRF_HEADER_NAME, PROFILE, SESSION_COOKIE_NAME, SETTINGS, USERS
+from app import FORBIDDEN_MESSAGE, auth, create_app
+from app.constants import (
+    CSRF_FORM_FIELD,
+    CSRF_HEADER_NAME,
+    PRE_SESSION_COOKIE_NAME,
+    PROFILE,
+    SESSION_COOKIE_NAME,
+    SETTINGS,
+    USERS,
+)
 from app.routers.auth_routes import SIGN_OUT_PATH
 from app.routers.profile import (
     PASSWORD_CHANGED_MESSAGE,
@@ -19,7 +30,7 @@ from app.routers.profile import (
 )
 from app.routers.setup import PASSWORDS_DIFFER_MESSAGE, SETUP_DONE_MESSAGE
 from app.routers.users import LAST_ADMIN_MESSAGE
-from app.security import CONTENT_SECURITY_POLICY
+from app.security import CONTENT_SECURITY_POLICY, CSRF_FAILED_MESSAGE, PRE_SESSION_MAX_AGE_SECONDS
 from app.session_gate import SETUP_PATH, SIGN_IN_PATH
 from config.settings import load_settings
 from models.models import User, UserSession
@@ -42,15 +53,33 @@ def _get(client: TestClient, path: str, **kwargs):
     return client.get(path, follow_redirects=False, **kwargs)
 
 
+def _pre_session_token(client: TestClient) -> str:
+    """Open the anonymous form a browser would show first, which issues the pre-session token."""
+    for path in (SETUP_PATH, SIGN_IN_PATH):
+        _get(client, path)
+        token = client.cookies.get(PRE_SESSION_COOKIE_NAME)
+        if token:
+            return token
+    raise AssertionError("neither anonymous form issued a pre-session token")
+
+
+def _form_token(response) -> str:
+    match = re.search(rf'name="{CSRF_FORM_FIELD}" value="([^"]+)"', response.text)
+    assert match, "the form carries no CSRF token"
+    return match.group(1)
+
+
 def _post(client: TestClient, path: str, data: Optional[dict] = None, **kwargs):
-    return client.post(path, data=data or {}, follow_redirects=False, **kwargs)
+    data = dict(data or {})
+    # Anonymous submissions carry the token their form was served with, as a browser's would.
+    if path in (SIGN_IN_PATH, SETUP_PATH) and SESSION_COOKIE_NAME not in client.cookies and CSRF_FORM_FIELD not in data:
+        data[CSRF_FORM_FIELD] = _pre_session_token(client)
+    return client.post(path, data=data, follow_redirects=False, **kwargs)
 
 
-def _session_cookie(response) -> dict[str, str]:
-    """Parse the Set-Cookie header for the session cookie into lower-cased attribute names."""
-    headers = [
-        value for value in response.headers.get_list("set-cookie") if value.startswith(SESSION_COOKIE_NAME + "=")
-    ]
+def _session_cookie(response, name: str = SESSION_COOKIE_NAME) -> dict[str, str]:
+    """Parse the Set-Cookie header for the ``name`` cookie into lower-cased attribute names."""
+    headers = [value for value in response.headers.get_list("set-cookie") if value.startswith(name + "=")]
     assert len(headers) == 1, response.headers.get_list("set-cookie")
     first, *attributes = [part.strip() for part in headers[0].split(";")]
     parsed = {"value": first.split("=", 1)[1].strip('"')}
@@ -254,6 +283,111 @@ def test_deactivated_account_cannot_sign_in(web_client, db_session_factory):
     assert "set-cookie" not in response.headers
 
 
+# Pre-session CSRF protection of the anonymous forms
+
+
+def _anonymous_form_page(web_client, path: str):
+    if path == SIGN_IN_PATH:
+        web_client(STANDARD)
+    return _get(web_client(None), path)
+
+
+@pytest.mark.parametrize("path", [SIGN_IN_PATH, SETUP_PATH])
+def test_anonymous_forms_carry_a_token_bound_to_a_short_lived_pre_session_cookie(web_client, path):
+    response = _anonymous_form_page(web_client, path)
+
+    assert response.status_code == 200
+    cookie = _session_cookie(response, PRE_SESSION_COOKIE_NAME)
+    assert cookie["max-age"] == str(PRE_SESSION_MAX_AGE_SECONDS)
+    assert PRE_SESSION_MAX_AGE_SECONDS <= 60 * 60
+    assert "httponly" in cookie
+    assert cookie["samesite"].lower() == "strict"
+    assert cookie["path"] == "/"
+    assert _form_token(response) == cookie["value"]
+
+
+def _forged_submission(web_client, path: str, data: dict, forgery: str):
+    client = web_client(None)
+    if forgery == "missing":
+        _pre_session_token(client)
+    elif forgery == "wrong":
+        _pre_session_token(client)
+        data[CSRF_FORM_FIELD] = secrets.token_urlsafe(32)
+    elif forgery == "other-browser":
+        # A token the attacker obtained in their own browser, sent from the victim's.
+        data[CSRF_FORM_FIELD] = _pre_session_token(web_client(None))
+    return client.post(path, data=data, follow_redirects=False)
+
+
+FORGERIES = ["missing", "wrong", "other-browser"]
+
+
+@pytest.mark.parametrize("forgery", FORGERIES)
+def test_sign_in_without_the_pre_session_token_is_rejected(web_client, account, db_session_factory, forgery):
+    response = _forged_submission(
+        web_client, SIGN_IN_PATH, {"username": "reader", "password": TEST_PASSWORD}, forgery
+    )
+
+    assert response.status_code == 403
+    assert CSRF_FAILED_MESSAGE in response.text
+    assert SESSION_COOKIE_NAME not in response.headers.get("set-cookie", "")
+    with db_session_factory() as session:
+        assert session.scalar(select(func.count()).select_from(UserSession)) == 1
+
+
+@pytest.mark.parametrize("forgery", FORGERIES)
+def test_setup_without_the_pre_session_token_is_rejected(web_client, db_session_factory, forgery):
+    response = _forged_submission(web_client, SETUP_PATH, _setup_form(), forgery)
+
+    assert response.status_code == 403
+    assert CSRF_FAILED_MESSAGE in response.text
+    assert _user_count(db_session_factory) == 0
+
+
+def test_a_failed_sign_in_can_be_retried_from_the_redisplayed_form(web_client, account):
+    client = web_client(None)
+    token = _pre_session_token(client)
+
+    failed = _post(client, SIGN_IN_PATH, {"username": "reader", "password": "wrong-password-1", CSRF_FORM_FIELD: token})
+    retried = _post(
+        client, SIGN_IN_PATH, {"username": "reader", "password": TEST_PASSWORD, CSRF_FORM_FIELD: _form_token(failed)}
+    )
+
+    assert failed.status_code == 200
+    assert retried.status_code == 303
+    _session_cookie(retried)
+
+
+def test_a_rejected_setup_can_be_corrected_from_the_redisplayed_form(web_client, db_session_factory):
+    client = web_client(None)
+    token = _pre_session_token(client)
+
+    rejected = _post(client, SETUP_PATH, {**_setup_form(confirm="something-else-1"), CSRF_FORM_FIELD: token})
+    corrected = _post(client, SETUP_PATH, {**_setup_form(), CSRF_FORM_FIELD: _form_token(rejected)})
+
+    assert rejected.status_code == 200
+    assert corrected.status_code == 303
+    assert _user_count(db_session_factory) == 1
+
+
+def test_the_pre_session_token_is_compared_in_constant_time(web_client, account, monkeypatch):
+    client = web_client(None)
+    token = _pre_session_token(client)
+    compared = []
+    compare_digest = hmac.compare_digest
+
+    def recording_compare(a, b):
+        compared.append((a, b))
+        return compare_digest(a, b)
+
+    monkeypatch.setattr(hmac, "compare_digest", recording_compare)
+
+    response = _post(client, SIGN_IN_PATH, {"username": "reader", "password": TEST_PASSWORD, CSRF_FORM_FIELD: token})
+
+    assert response.status_code == 303
+    assert (token.encode("utf-8"), token.encode("utf-8")) in compared
+
+
 def test_sign_out_clears_the_cookie_and_ends_the_session(web_app, web_client, db_session_factory):
     client = web_client(STANDARD)
     token = client.session_token
@@ -355,6 +489,46 @@ def test_standard_user_is_forbidden_from_admin_pages(web_client, db_session_fact
     assert auth.verify_password(TEST_PASSWORD, stored.password_hash)
     assert _session_row(db_session_factory, admin.session_token).is_valid is True
     assert read_settings_snapshot() == settings_before
+
+
+def _assert_security_headers(response) -> None:
+    assert response.headers["Content-Security-Policy"] == CONTENT_SECURITY_POLICY
+    assert response.headers["X-Content-Type-Options"] == "nosniff"
+    assert response.headers["Referrer-Policy"] == "same-origin"
+
+
+ROLE_FAILURE_CASES = ["GET /users", "POST /settings"]
+
+
+@pytest.mark.parametrize("case", ROLE_FAILURE_CASES)
+def test_standard_user_gets_the_error_page_for_an_admin_page(web_client, case):
+    method, path = case.split()
+    data = {"check_interval": "48"} if method == "POST" else None
+
+    response = web_client(STANDARD).request(method, path, data=data, follow_redirects=False)
+
+    assert response.status_code == 403
+    assert response.headers["content-type"].startswith("text/html")
+    assert "<html" in response.text.lower()
+    assert "Error 403" in response.text
+    assert FORBIDDEN_MESSAGE in response.text
+    assert '"detail"' not in response.text
+    _assert_security_headers(response)
+
+
+@pytest.mark.parametrize("case", ROLE_FAILURE_CASES)
+def test_standard_user_gets_the_notification_partial_for_an_htmx_admin_request(web_client, case):
+    method, path = case.split()
+    data = {"check_interval": "48"} if method == "POST" else None
+
+    response = web_client(STANDARD).request(method, path, data=data, headers=HTMX, follow_redirects=False)
+
+    assert response.status_code == 403
+    assert response.headers["content-type"].startswith("text/html")
+    assert 'role="alert"' in response.text
+    assert "<html" not in response.text.lower()
+    assert FORBIDDEN_MESSAGE in response.text
+    _assert_security_headers(response)
 
 
 @pytest.mark.parametrize("path", [USERS, SETTINGS])

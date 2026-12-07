@@ -75,8 +75,8 @@ def _escape_placeholders(value: str) -> str:
 def _volume_bound(label: str) -> str | None:
     """Return a label the Downloader can filter on, or None for an open bound."""
     key = volume_sort_key(label)
-    # The Downloader filters only numbered volumes and always includes the rest.
-    if key in (UNKNOWN_VOLUME_SORT_KEY, NON_NUMERIC_SORT_KEY):
+    # The Downloader filters only numbered volumes and always includes the rest; it reads a bound of 0 as unset.
+    if key in (UNKNOWN_VOLUME_SORT_KEY, NON_NUMERIC_SORT_KEY, 0):
         return None
     return label.strip()
 

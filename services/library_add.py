@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Iterable, Literal, Optional
 
-from sqlalchemy import delete, select
+from sqlalchemy import delete, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, sessionmaker
 
@@ -143,13 +143,17 @@ def _manga_fields(
     return fields
 
 
+def _library_root(settings: SettingsSnapshot) -> Optional[Path]:
+    return Path(settings.library_root).resolve() if str(settings.library_root or "").strip() else None
+
+
 async def _save_cover(
     client: MangaDexClientProtocol,
     fields: dict[str, Any],
     settings: SettingsSnapshot,
     cover_file_name: Optional[str],
-) -> Optional[str]:
-    """Save the main cover before the transaction, so no transaction waits on MangaDex."""
+) -> Optional[Path]:
+    """Save the main cover outside any transaction, so no transaction waits on MangaDex."""
     manga = Manga(**fields)
     try:
         folder = manga_folder(settings.library_root, manga, settings)
@@ -157,15 +161,25 @@ async def _save_cover(
         logger.warning("Main cover not saved for manga %s: %s", manga.mangadex_id, exc)
         return None
     # An empty name rather than None stops save_main_cover from fetching the metadata again.
-    path = await save_main_cover(client, manga, folder, cover_file_name or "")
-    if path is None:
-        return None
-    return path.relative_to(Path(settings.library_root).resolve()).as_posix()
+    return await save_main_cover(client, manga, folder, cover_file_name or "")
 
 
-def _free_folder_name(session: Session, manga_id: Optional[int], fields: dict[str, Any]) -> Optional[str]:
-    name = fields["folder_name"]
-    return unique_folder_name(session, manga_id, fields["mangadex_id"], name) if name else None
+def _store_cover(manga_id: int, cover_path: str, session_factory: Optional[sessionmaker]) -> None:
+    run_write(
+        lambda s: s.execute(
+            update(Manga).where(Manga.id == manga_id).values(cover_path=cover_path, cover_retry_pending=False)
+        ),
+        session_factory,
+    )
+
+
+def _discard_cover(path: Path) -> None:
+    path.unlink(missing_ok=True)
+    try:
+        # The folder was new to this add, and a leftover would push a retried add onto a suffixed name.
+        path.parent.rmdir()
+    except OSError:
+        pass
 
 
 def _insert(
@@ -173,9 +187,10 @@ def _insert(
     fields: dict[str, Any],
     volumes: list[VolumeData],
     language: str,
-    cover_path: Optional[str],
-) -> int:
-    manga = Manga(**fields, cover_path=cover_path, cover_retry_pending=cover_path is None)
+    root: Optional[Path],
+) -> tuple[int, Optional[str]]:
+    # Flagged until the cover is saved, so an add interrupted before then still gets its cover later.
+    manga = Manga(**fields, cover_retry_pending=True)
     for volume in volumes:
         manga.volumes.append(
             Volume(
@@ -200,19 +215,11 @@ def _insert(
             )
     session.add(manga)
     session.flush()
-    # Checked again under the write lock the insert took, since another add may have taken the name since.
-    folder_name = _free_folder_name(session, manga.id, fields)
-    if folder_name != manga.folder_name:
-        logger.warning(
-            "Folder %r was taken during the add of manga %s; using %r",
-            manga.folder_name, manga.mangadex_id, folder_name,
-        )
-        manga.folder_name = folder_name
-        # The cover went into the other manga's folder, so the next update check fetches it again.
-        manga.cover_path = None
-        manga.cover_retry_pending = True
+    # Chosen under the write lock the insert took, so a concurrent same-named add cannot pick it too.
+    if manga.folder_name:
+        manga.folder_name = unique_folder_name(session, manga.id, manga.mangadex_id, manga.folder_name, root)
         session.flush()
-    return manga.id
+    return manga.id, manga.folder_name
 
 
 def _remove_manga(manga_id: int, session_factory: Optional[sessionmaker]) -> None:
@@ -247,17 +254,11 @@ async def add_manga(
         return AddResult(OUTCOME_NOT_FOUND, mangadex_id)
 
     fields = _manga_fields(mangadex_id, meta, _user_id(user), settings)
-    # Chosen before the cover is saved, so the cover lands in the folder the record will store.
-    with session_scope(session_factory) as session:
-        fields["folder_name"] = _free_folder_name(session, None, fields)
     volumes = group_chapters(_unique_chapters(chapters))
-    cover_path = await _save_cover(client, fields, settings, meta.cover_file_name)
-    if cover_path is None:
-        logger.warning("Main cover of manga %s will be retried on the next update check", mangadex_id)
-
+    root = _library_root(settings)
     try:
-        manga_id = run_write(
-            lambda s: _insert(s, fields, volumes, language, cover_path), session_factory
+        manga_id, fields["folder_name"] = run_write(
+            lambda s: _insert(s, fields, volumes, language, root), session_factory
         )
     except IntegrityError:
         # Another add of the same manga committed between the pre-check and this insert.
@@ -266,17 +267,27 @@ async def add_manga(
             raise
         return AddResult(OUTCOME_ALREADY_IN_LIBRARY, mangadex_id, existing_id)
 
-    if settings.auto_download:
-        try:
+    cover: Optional[Path] = None
+    try:
+        # Saved only once the folder name is settled, so it cannot land in another manga's folder.
+        cover = await _save_cover(client, fields, settings, meta.cover_file_name)
+        if cover is None:
+            logger.warning("Main cover of manga %s will be retried on the next update check", mangadex_id)
+        else:
+            _store_cover(manga_id, cover.relative_to(root).as_posix(), session_factory)
+        if settings.auto_download:
             for volume in volumes:
                 await download_queue.enqueue(manga_id, "one", volume.volume_label)
+    except BaseException:
+        # The cover and the queueing are part of the add, so neither a failure nor a worker
+        # stop (cancellation) here may leave a record whose volumes were never queued.
+        try:
+            _remove_manga(manga_id, session_factory)
+            if cover is not None:
+                _discard_cover(cover)
         except Exception:
-            # Queueing is part of the add, so a failure here must not leave the record behind.
-            try:
-                _remove_manga(manga_id, session_factory)
-            except Exception:
-                logger.exception("Could not undo the add of manga %s", mangadex_id)
-            raise
+            logger.exception("Could not undo the add of manga %s", mangadex_id)
+        raise
 
     outcome = OUTCOME_ADDED if volumes else OUTCOME_ADDED_NO_CHAPTERS
     return AddResult(outcome, mangadex_id, manga_id, fields["title"], language)

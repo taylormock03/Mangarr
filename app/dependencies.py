@@ -22,12 +22,16 @@ def current_user(request: Request) -> Optional[User]:
     return getattr(request.state, "user", None)
 
 
+class ForbiddenError(Exception):
+    """A signed-in user lacks the role the requested route needs."""
+
+
 def require_admin(user: Optional[User] = Depends(current_user)) -> User:
     # The session gate normally stops anonymous requests first; this keeps admin routes safe without it.
     if user is None:
         raise HTTPException(status_code=401)
     if not user.is_superuser:
-        raise HTTPException(status_code=403)
+        raise ForbiddenError()
     return user
 
 

@@ -350,16 +350,24 @@ def _suffixed_name(base: str, mangadex_id: str) -> str:
     return f"{base} ({mangadex_id[:COLLISION_SUFFIX_LENGTH]})"
 
 
-def unique_folder_name(session: Session, manga_id: Optional[int], mangadex_id: str, base: str) -> str:
-    """``base``, or ``base`` with the collision suffix when another Manga_Record already uses it.
+def unique_folder_name(
+    session: Session, manga_id: Optional[int], mangadex_id: str, base: str, root: Optional[Path]
+) -> str:
+    """``base``, or ``base`` with the collision suffix when another Manga_Record already uses it
+    or a folder of that name already exists under ``root``.
 
-    ``manga_id`` is None for a manga that is not stored yet.
+    ``manga_id`` is None for a manga that is not stored yet; ``root`` is None while no Library_Root is set.
     """
     taken = _other_folder_names(session, manga_id)
-    if base.casefold() not in taken:
+
+    def collides(name: str) -> bool:
+        # A folder no record owns, such as one kept by a delete without files, must not be adopted.
+        return name.casefold() in taken or (root is not None and os.path.lexists(root / name))
+
+    if not collides(base):
         return base
     suffixed = _suffixed_name(base, mangadex_id)
-    if suffixed.casefold() in taken:
+    if collides(suffixed):
         raise ConflictError(f"folder name {suffixed!r} is already in use")
     return suffixed
 

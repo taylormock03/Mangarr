@@ -615,3 +615,26 @@ async def test_an_unknown_volume_only_job_fetches_only_the_unknown_volume(
     [argv] = subprocess_recorder.calls
     assert "--replace" not in argv
     assert _volumes_the_downloader_fetches(argv, library / FOLDER, ["1", "2", "None"]) == ["None"]
+
+
+@pytest.mark.parametrize("target", ["epub", "cbz", "mobi", "azw3"])
+async def test_a_volume_0_only_job_fetches_only_volume_0_and_keeps_the_numbered_volumes(
+    db_session_factory, library, subprocess_recorder, target
+):
+    volumes = {
+        "0": ("missing", None),
+        "1": ("downloaded", f"{FOLDER} Vol. 1.{target}"),
+        "2": ("downloaded", f"{FOLDER} Vol. 2.{target}"),
+    }
+    manga_id = _seed(db_session_factory, library, volumes, default_format=target)
+    manager = DownloadManager(db_session_factory)
+    ctx = _context(manager, downloader=DownloaderRunner(program="mangadex-downloader"), clock=FakeClock())
+
+    job_id = await manager.enqueue(manga_id, "one", "0")
+    assert await _run_next(manager, ctx) == (job_id, "completed")
+
+    [argv] = subprocess_recorder.calls
+    # The Downloader reads a bound of 0 as unset, so passing it would fetch every volume.
+    assert "0" not in argv
+    assert "--replace" not in argv
+    assert _volumes_the_downloader_fetches(argv, library / FOLDER, ["0", "1", "2"]) == ["0"]

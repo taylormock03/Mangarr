@@ -8,7 +8,7 @@ import pytest
 from starlette.requests import Request
 
 from app import security
-from app.constants import CSRF_FORM_FIELD, CSRF_HEADER_NAME
+from app.constants import CSRF_FORM_FIELD, CSRF_HEADER_NAME, PRE_SESSION_COOKIE_NAME
 from config.paths import ensure_data_dir, secret_key_path
 from services.errors import StartupError
 
@@ -221,8 +221,29 @@ async def test_signed_in_session_without_a_csrf_token_rejects_every_change(sessi
         await security.require_csrf(request)
 
 
-async def test_request_without_a_signed_in_user_is_left_to_the_session_gate():
-    await security.require_csrf(_request("POST", user=None))
+async def test_anonymous_request_with_the_pre_session_token_is_accepted():
+    token = security.create_csrf_token()
+    request = _request(
+        "POST", user=None, headers={"cookie": f"{PRE_SESSION_COOKIE_NAME}={token}", CSRF_HEADER_NAME: token}
+    )
+    await security.require_csrf(request)
+    # A redisplayed anonymous form must carry the same token again.
+    assert request.state.csrf_token == token
+
+
+@pytest.mark.parametrize(
+    "cookie, provided",
+    [(None, None), (None, SESSION_CSRF_TOKEN), (SESSION_CSRF_TOKEN, None), (SESSION_CSRF_TOKEN, "forged")],
+    ids=["neither", "no-cookie", "no-token", "mismatch"],
+)
+async def test_anonymous_request_without_a_matching_pre_session_token_is_rejected(cookie, provided):
+    headers = {}
+    if cookie:
+        headers["cookie"] = f"{PRE_SESSION_COOKIE_NAME}={cookie}"
+    if provided:
+        headers[CSRF_HEADER_NAME] = provided
+    with pytest.raises(security.CsrfError):
+        await security.require_csrf(_request("POST", user=None, headers=headers))
 
 
 def test_app_checks_csrf_on_every_route(web_app):

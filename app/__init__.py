@@ -17,7 +17,7 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
 from app import constants
-from app.dependencies import is_htmx, require_admin
+from app.dependencies import ForbiddenError, is_htmx, require_admin
 from app.validators import ValidationError
 from config.settings import Settings
 from services.errors import DatabaseBusyError, MangaDexError
@@ -31,6 +31,7 @@ STATIC_DIR = FRONTEND_DIR / "static"
 
 DATABASE_BUSY_MESSAGE = "The database is busy. Please retry."
 MANGADEX_UNAVAILABLE_MESSAGE = "MangaDex is unavailable. Please try again later."
+FORBIDDEN_MESSAGE = "You are not allowed to view this page."
 GENERIC_ERROR_MESSAGE = "Mangarr could not complete the request. Please try again."
 
 API_DOCS_PATH = "/docs"
@@ -90,6 +91,10 @@ async def _validation_error_handler(request: Request, exc: ValidationError) -> R
     context = dict(getattr(request.state, "form_context", None) or {})
     context["errors"] = {exc.field: exc.message}
     return render(request, template, context)
+
+
+async def _forbidden_handler(request: Request, exc: ForbiddenError) -> Response:
+    return error_response(request, 403, FORBIDDEN_MESSAGE, title="Not allowed")
 
 
 async def _database_busy_handler(request: Request, exc: DatabaseBusyError) -> Response:
@@ -181,6 +186,7 @@ def create_app(config: Settings, services: AppServices) -> FastAPI:
     security.install(app)
 
     app.add_exception_handler(ValidationError, _validation_error_handler)
+    app.add_exception_handler(ForbiddenError, _forbidden_handler)
     app.add_exception_handler(DatabaseBusyError, _database_busy_handler)
     app.add_exception_handler(MangaDexError, _mangadex_error_handler)
     app.add_exception_handler(Exception, _unhandled_error_handler)

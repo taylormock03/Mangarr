@@ -12,7 +12,7 @@ from fastapi import Depends, FastAPI, Request
 from fastapi.responses import Response
 from starlette.datastructures import MutableHeaders
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
-from app.constants import CSRF_FORM_FIELD, CSRF_HEADER_NAME
+from app.constants import CSRF_FORM_FIELD, CSRF_HEADER_NAME, PRE_SESSION_COOKIE_NAME
 from config.paths import secret_key_path
 from services.errors import StartupError
 SECRET_KEY_ENV = "MANGARR_SECRET_KEY"
@@ -57,9 +57,11 @@ SECURITY_HEADERS = (
     ("X-Content-Type-Options", "nosniff"),
     ("Referrer-Policy", "same-origin"),
 )
+# Long enough to fill in the sign-in or setup form, short enough that a leaked token soon stops working.
+PRE_SESSION_MAX_AGE_SECONDS = 60 * 60
 CSRF_FAILED_MESSAGE = "This form has expired or did not come from Mangarr. Reload the page and try again."
 class CsrfError(Exception):
-    """A state-changing request carried no CSRF_Token, or one that does not match the Session."""
+    """A state-changing request carried no CSRF_Token, or one that does not match the Session or pre-session."""
 _SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS", "TRACE"})
 _FORM_CONTENT_TYPES = ("application/x-www-form-urlencoded", "multipart/form-data")
 def load_or_create_secret_key(data_dir: Union[str, Path]) -> bytes:
@@ -102,23 +104,44 @@ def create_csrf_token() -> str:
     """Return a new random CSRF_Token to store with one Session."""
     return secrets.token_urlsafe(32)
 def verify_csrf_token(expected: Optional[str], provided: Optional[str]) -> bool:
-    """Compare the Session's CSRF_Token with a submitted one in constant time."""
+    """Compare the expected CSRF_Token with a submitted one in constant time."""
     if not expected or not provided:
         return False
     return hmac.compare_digest(expected.encode("utf-8"), provided.encode("utf-8"))
+def issue_pre_session_token(request: Request) -> str:
+    """Return a new CSRF_Token for an anonymous form; pass it to ``set_pre_session_cookie`` as well."""
+    token = create_csrf_token()
+    # render() reads it from here, so the form carries the token the cookie will hold.
+    request.state.csrf_token = token
+    return token
+def set_pre_session_cookie(request: Request, response: Response, token: str) -> None:
+    response.set_cookie(
+        PRE_SESSION_COOKIE_NAME,
+        token,
+        max_age=PRE_SESSION_MAX_AGE_SECONDS,
+        path="/",
+        httponly=True,
+        # Strict keeps the cookie off every cross-site request, which is where a login CSRF comes from.
+        samesite="strict",
+        secure=request.app.state.config.secure_cookies,
+    )
 async def require_csrf(request: Request) -> None:
-    """Reject a state-changing request from a signed-in user whose CSRF_Token does not match the Session."""
+    """Reject a state-changing request whose CSRF_Token does not match the Session, or, before
+    sign-in, the pre-session cookie."""
     if request.method in _SAFE_METHODS:
         return
-    # Without a resolved user there is no Session to match; the session gate decides those requests.
-    if getattr(request.state, "user", None) is None:
-        return
+    signed_in = getattr(request.state, "user", None) is not None
+    # The session gate lets anonymous requests through only to the sign-in and setup forms.
+    expected = getattr(request.state, "csrf_token", None) if signed_in else request.cookies.get(PRE_SESSION_COOKIE_NAME)
     provided = request.headers.get(CSRF_HEADER_NAME)
     if not provided and request.headers.get("content-type", "").startswith(_FORM_CONTENT_TYPES):
         value = (await request.form()).get(CSRF_FORM_FIELD)
         provided = value if isinstance(value, str) else None
-    if not verify_csrf_token(getattr(request.state, "csrf_token", None), provided):
+    if not verify_csrf_token(expected, provided):
         raise CsrfError()
+    if not signed_in:
+        # A form redisplayed after a rejected attempt keeps the token the cookie still holds.
+        request.state.csrf_token = expected
 async def _csrf_error_handler(request: Request, exc: CsrfError) -> Response:
     # Deferred: the app package imports this module while it is still initialising.
     from app import error_response

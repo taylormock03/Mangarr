@@ -8,6 +8,8 @@ SESSION_COOKIE_NAME = "mangarr_session"
 
 CSRF_HEADER_NAME = "X-CSRF-Token"
 CSRF_FORM_FIELD = "csrf_token"
+# Holds the CSRF_Token of the sign-in and setup forms, which are submitted before any Session exists.
+PRE_SESSION_COOKIE_NAME = "mangarr_pre_session"
 
 SEARCH = "/search"
 

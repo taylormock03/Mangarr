@@ -7,8 +7,8 @@ from pathlib import Path
 import pytest
 from sqlalchemy import func, select
 
-from models.models import Chapter, Manga, User, Volume
-from services import library_add
+from models.models import Chapter, DownloadJob, Manga, User, Volume
+from services import library_add, library_manage
 from services.errors import MangaDexNotFoundError
 from services.interfaces import ChapterMeta, MangaMeta, Tag
 from services.library_common import UNKNOWN_VOLUME_LABEL
@@ -284,12 +284,12 @@ async def test_a_same_named_manga_committed_during_the_add_still_gets_a_separate
     db_session_factory, user, settings, queue
 ):
     class RacingClient(FakeMangaDexClient):
-        async def fetch_cover_bytes(self, manga_id, file_name, size=None):
-            # The other add commits after this one chose its folder for the cover.
+        async def get_chapters(self, manga_id, language):
+            # The other add commits after this one's duplicate check but before its insert.
             with db_session_factory() as session:
                 session.add(Manga(mangadex_id=OTHER_ID, title="Blue Sky", folder_name="Blue Sky"))
                 session.commit()
-            return await super().fetch_cover_bytes(manga_id, file_name, size)
+            return await super().get_chapters(manga_id, language)
 
     client = RacingClient()
     client.add_manga(_meta(), CHAPTERS)
@@ -298,10 +298,91 @@ async def test_a_same_named_manga_committed_during_the_add_still_gets_a_separate
     result = await _add(MANGA_ID, user, client, settings, queue, db_session_factory)
 
     manga, _, _ = _load(db_session_factory, result.manga_id)
+    suffixed = f"Blue Sky ({MANGA_ID[:8]})"
+    assert manga.folder_name == suffixed
+    assert manga.cover_path == f"{suffixed}/cover.png"
+    assert manga.cover_retry_pending is False
+
+
+async def test_concurrent_same_named_adds_never_overwrite_each_others_cover(
+    db_session_factory, user, settings, queue
+):
+    covers = {MANGA_ID: COVER_BYTES, OTHER_ID: b"other cover"}
+
+    class RacingClient(FakeMangaDexClient):
+        racing = True
+
+        async def fetch_cover_bytes(self, manga_id, file_name, size=None):
+            if self.racing:
+                # The other same-named add runs to completion while this add fetches its cover.
+                self.racing = False
+                await _add(OTHER_ID, user, self, settings, queue, db_session_factory)
+            return await super().fetch_cover_bytes(manga_id, file_name, size)
+
+    client = RacingClient()
+    for mangadex_id, data in covers.items():
+        client.add_manga(_meta(mangadex_id), CHAPTERS)
+        client.add_cover_bytes(mangadex_id, COVER_FILE, data)
+
+    await _add(MANGA_ID, user, client, settings, queue, db_session_factory)
+
+    with db_session_factory() as session:
+        records = session.execute(select(Manga.mangadex_id, Manga.folder_name, Manga.cover_path)).all()
+    assert len({folder for _, folder, _ in records}) == 2
+    root = Path(settings.library_root)
+    for mangadex_id, _, cover_path in records:
+        assert cover_path is not None
+        assert (root / cover_path).read_bytes() == covers[mangadex_id]
+
+
+async def test_an_add_cancelled_during_the_cover_fetch_is_undone(db_session_factory, user, settings, queue):
+    fetching = asyncio.Event()
+
+    class StallingClient(FakeMangaDexClient):
+        async def fetch_cover_bytes(self, manga_id, file_name, size=None):
+            fetching.set()
+            # Stands in for a cover fetch still running when the Background_Worker stops.
+            await asyncio.Event().wait()
+
+    client = StallingClient()
+    client.add_manga(_meta(), CHAPTERS)
+    task = asyncio.create_task(_add(MANGA_ID, user, client, settings, queue, db_session_factory))
+    await fetching.wait()
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+    assert _manga_count(db_session_factory) == 0
+    with db_session_factory() as session:
+        assert session.scalar(select(func.count()).select_from(Volume)) == 0
+        assert session.scalar(select(func.count()).select_from(DownloadJob)) == 0
+    assert queue.calls_to("enqueue") == []
+
+
+async def test_add_avoids_a_folder_on_disk_that_no_manga_owns(db_session_factory, user, client, settings, queue):
+    stray = Path(settings.library_root) / "Blue Sky"
+    stray.mkdir(parents=True)
+    (stray / "notes.txt").write_text("not Mangarr's")
+
+    result = await _add(MANGA_ID, user, client, settings, queue, db_session_factory)
+
+    manga, _, _ = _load(db_session_factory, result.manga_id)
+    suffixed = f"Blue Sky ({MANGA_ID[:8]})"
+    assert manga.folder_name == suffixed
+    assert manga.cover_path == f"{suffixed}/cover.png"
+    assert sorted(path.name for path in stray.iterdir()) == ["notes.txt"]
+
+
+async def test_re_adding_a_manga_deleted_without_its_files_gets_a_new_folder(
+    db_session_factory, user, client, settings, queue
+):
+    first = await _add(MANGA_ID, user, client, settings, queue, db_session_factory)
+    library_manage.delete_manga(first.manga_id, delete_files=False, session_factory=db_session_factory)
+
+    second = await _add(MANGA_ID, user, client, settings, queue, db_session_factory)
+
+    manga, _, _ = _load(db_session_factory, second.manga_id)
     assert manga.folder_name == f"Blue Sky ({MANGA_ID[:8]})"
-    # The cover was saved into the other manga's folder, so it is fetched again later.
-    assert manga.cover_path is None
-    assert manga.cover_retry_pending is True
 
 
 async def test_failed_cover_download_keeps_the_add_and_flags_a_retry(
@@ -366,3 +447,5 @@ async def test_failed_queueing_undoes_the_add(db_session_factory, user, client, 
     with db_session_factory() as session:
         assert session.scalar(select(func.count()).select_from(Volume)) == 0
         assert session.scalar(select(func.count()).select_from(Chapter)) == 0
+    # A leftover folder would push a retried add onto a suffixed name.
+    assert not (Path(settings.library_root) / "Blue Sky").exists()

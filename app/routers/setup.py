@@ -11,6 +11,7 @@ from sqlalchemy.orm import Session
 from app import error_response, render
 from app.auth import create_session, hash_password
 from app.routers.auth_routes import set_session_cookie
+from app.security import issue_pre_session_token, set_pre_session_cookie
 from app.session_gate import SETUP_PATH
 from app.validators import ValidationError, validate_password, validate_username
 from models.models import User
@@ -44,7 +45,10 @@ def setup_form(request: Request) -> Response:
     with session_scope() as session:
         if _users_exist(session):
             return _not_found(request)
-    return render(request, SETUP_TEMPLATE, {"username": ""})
+    token = issue_pre_session_token(request)
+    response = render(request, SETUP_TEMPLATE, {"username": ""})
+    set_pre_session_cookie(request, response, token)
+    return response
 
 
 @router.post(

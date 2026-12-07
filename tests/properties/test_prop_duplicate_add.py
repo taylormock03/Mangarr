@@ -1,5 +1,6 @@
 """Adding a manga that is already in the Library leaves the one existing record untouched."""
 import asyncio
+import shutil
 from datetime import datetime, timedelta
 
 from hypothesis import HealthCheck, given, settings
@@ -131,6 +132,8 @@ def _serve(client, meta, chapters, has_cover):
 @given(scenario=_scenarios())
 def test_second_add_reports_existing_record_and_changes_nothing(db_session_factory, tmp_dir, scenario):
     first_user, other_user = _reset(db_session_factory)
+    # Folders from earlier examples belong to no record once the database is emptied, and adds avoid those.
+    shutil.rmtree(tmp_dir / "library", ignore_errors=True)
     second_user = {"same": first_user, "other": other_user, "none": None}[scenario["second_user"]]
     snapshot = make_settings(
         library_root=str(tmp_dir / "library"),

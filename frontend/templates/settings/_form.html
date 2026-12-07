@@ -1,0 +1,81 @@
+{#
+  Context: `values` (field name -> stored or submitted value), `errors` (field name -> reason),
+  `root_change` (None or (old root, new root)), `form_id`, `formats`, `languages`,
+  `title_preferences`, `image_qualities` (value -> label), `check_interval_min`, `check_interval_max`,
+  optional `csrf_token`; with `oob_notices`, `notices` ((level, message) pairs) ride along out of band.
+  Globals: `constants` is the app.constants module.
+#}
+{%- macro field_error(name) -%}
+  {%- if errors.get(name) %}
+  <p id="{{ name }}-error" class="text-sm text-red-300">{{ errors[name] }}</p>
+  {%- endif -%}
+{%- endmacro -%}
+{%- macro invalid_attrs(name) -%}
+  {%- if errors.get(name) %} aria-invalid="true" aria-describedby="{{ name }}-error"{% endif -%}
+{%- endmacro -%}
+{%- macro choice_select(name, label, options) -%}
+  {%- set current = (values.get(name) or "") | string | lower -%}
+  <div class="flex flex-col gap-1">
+    <label for="setting-{{ name }}" class="text-sm font-medium text-slate-300">{{ label }}</label>
+    <select id="setting-{{ name }}" name="{{ name }}"{{ invalid_attrs(name) }}
+            class="rounded-md border {{ 'border-red-700' if errors.get(name) else 'border-slate-700' }} bg-slate-950 px-3 py-2 text-sm text-slate-100">
+      {%- for value, option_label in options.items() %}
+      <option value="{{ value }}"{% if current == value %} selected{% endif %}>{{ option_label }}</option>
+      {%- endfor %}
+    </select>
+    {{ field_error(name) }}
+  </div>
+{%- endmacro -%}
+{%- set auto = values.get("auto_download") -%}
+{%- set auto_on = auto is sameas true or (auto is string and auto | trim | lower in ("1", "true", "yes", "on")) -%}
+{#- The plain form action keeps saving possible without JavaScript. #}
+<form id="{{ form_id }}" method="post" action="{{ constants.SETTINGS }}"
+      hx-post="{{ constants.SETTINGS }}" hx-swap="outerHTML" hx-disabled-elt="find button[type=submit]"
+      class="mt-6 flex flex-col gap-4 rounded-md border border-slate-800 bg-slate-900 p-4" novalidate>
+  {%- if csrf_token is defined and csrf_token %}
+  <input type="hidden" name="{{ constants.CSRF_FORM_FIELD }}" value="{{ csrf_token }}">
+  {%- endif %}
+  {% if root_change %}
+  <div class="rounded-md border border-amber-700 bg-amber-950 px-4 py-3 text-sm text-amber-100" role="alert">
+    <p class="font-medium">The library folder changed.</p>
+    <p class="mt-2">Existing files remain in <code class="break-all">{{ root_change[0] }}</code>; Mangarr did not move them.
+      Manga already in the Library now look for their files in <code class="break-all">{{ root_change[1] }}</code>,
+      so move the files there to keep them listed.</p>
+  </div>
+  {% endif %}
+  {{ choice_select("default_format", "Default format", formats) }}
+  {{ choice_select("preferred_language", "Preferred language", languages) }}
+  {{ choice_select("title_preference", "Title preference", title_preferences) }}
+  <div class="flex flex-col gap-1">
+    <label for="setting-library_root" class="text-sm font-medium text-slate-300">Library folder</label>
+    <input id="setting-library_root" type="text" name="library_root" value="{{ values.get('library_root') or '' }}"
+           maxlength="1000" autocomplete="off" spellcheck="false"{{ invalid_attrs("library_root") }}
+           class="rounded-md border {{ 'border-red-700' if errors.get('library_root') else 'border-slate-700' }} bg-slate-950 px-3 py-2 text-sm text-slate-100">
+    {{ field_error("library_root") }}
+  </div>
+  <div class="flex flex-col gap-1">
+    <label for="setting-check_interval" class="text-sm font-medium text-slate-300">Check interval (hours)</label>
+    <input id="setting-check_interval" type="number" name="check_interval" value="{{ values.get('check_interval') if values.get('check_interval') is not none else '' }}"
+           min="{{ check_interval_min }}" max="{{ check_interval_max }}" step="1" inputmode="numeric"{{ invalid_attrs("check_interval") }}
+           class="rounded-md border {{ 'border-red-700' if errors.get('check_interval') else 'border-slate-700' }} bg-slate-950 px-3 py-2 text-sm text-slate-100">
+    {{ field_error("check_interval") }}
+  </div>
+  <div class="flex flex-col gap-1">
+    <label class="flex items-center gap-2 text-sm font-medium text-slate-300">
+      <input type="checkbox" name="auto_download" value="on"{% if auto_on %} checked{% endif %}{{ invalid_attrs("auto_download") }}>
+      Download new volumes automatically
+    </label>
+    {{ field_error("auto_download") }}
+  </div>
+  {{ choice_select("image_quality", "Image quality", image_qualities) }}
+  <div class="flex flex-wrap items-center gap-2">
+    <button type="submit" class="rounded-md bg-brand-600 px-4 py-2 text-sm font-medium text-white hover:bg-brand-500">Save settings</button>
+  </div>
+</form>
+{%- if oob_notices is defined and oob_notices %}
+{%- for notice_level, notice_message in notices %}
+{%- with message = notice_message, level = notice_level, oob = true %}
+{% include "partials/notification.html" %}
+{%- endwith %}
+{%- endfor %}
+{%- endif %}

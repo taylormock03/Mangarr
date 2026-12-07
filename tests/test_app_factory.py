@@ -14,11 +14,13 @@ from sqlalchemy.orm import Session
 
 import app.routers
 from app import DATABASE_BUSY_MESSAGE, GENERIC_ERROR_MESSAGE, create_app
+from app.constants import SESSION_COOKIE_NAME
 from app.dependencies import get_db, get_settings
 from app.validators import ValidationError
 from models.models import AppSettings, User
 from services.database_utils import run_write
 from services.errors import DatabaseBusyError
+from tests.fixtures.web import create_signed_in_user
 
 ROUTER_MODULES = (
     "setup",
@@ -127,7 +129,8 @@ def test_create_app_registers_every_router_module(monkeypatch, db_session_factor
 
 
 def test_api_docs_are_not_served(web_client):
-    client = web_client(None)
+    # Signed in, so the session gate lets the request reach routing.
+    client = web_client()
     for path in ("/docs", "/redoc", "/openapi.json"):
         assert client.get(path).status_code == 404
 
@@ -167,7 +170,7 @@ def test_validation_error_on_full_page_without_form_shows_invalid_input_page(pro
 
 
 def test_validation_error_leaves_stored_data_unchanged(probe_app, web_client, db_session_factory):
-    response = web_client(None).post("/probe/validation-after-write", headers=HTMX)
+    response = web_client().post("/probe/validation-after-write", headers=HTMX)
 
     assert response.status_code == 422
     with db_session_factory() as session:
@@ -241,7 +244,8 @@ def test_settings_save_reaches_every_web_worker(db_session_factory, web_config, 
         def settings(snapshot=Depends(get_settings)):
             return {"default_format": snapshot.default_format}
 
-    clients = [TestClient(worker) for worker in workers]
+    _, token, _ = create_signed_in_user(db_session_factory)
+    clients = [TestClient(worker, cookies={SESSION_COOKIE_NAME: token}) for worker in workers]
     try:
         assert [c.get("/probe/settings").json()["default_format"] for c in clients] == ["epub", "epub"]
         _save_settings(db_session_factory, default_format="cbz")

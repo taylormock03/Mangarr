@@ -1,0 +1,37 @@
+{#
+  Context: `profile` (the signed-in User), `role`, `password_url`, optional `errors`,
+  optional `notice` and `notice_level`.
+#}
+{% extends "base.html" %}
+{% block title %}Profile · Mangarr{% endblock %}
+{% block notifications %}
+{%- if notice is defined and notice %}
+{%- with message = notice, level = notice_level if notice_level is defined else "info" %}
+{% include "partials/notification.html" %}
+{%- endwith %}
+{%- endif %}
+{% endblock %}
+{% block content %}
+<section aria-labelledby="profile-heading">
+  <h1 id="profile-heading" class="text-2xl font-bold tracking-tight text-white">Profile</h1>
+  <dl class="mt-4 flex max-w-md flex-col gap-3 rounded-md border border-slate-800 bg-slate-900 p-3">
+    <div class="flex min-w-0 flex-col gap-1">
+      <dt class="text-sm font-medium text-slate-300">Username</dt>
+      <dd class="break-words text-sm text-slate-100">{{ profile.username }}</dd>
+    </div>
+    <div class="flex min-w-0 flex-col gap-1">
+      <dt class="text-sm font-medium text-slate-300">Email</dt>
+      {#- Emails can be one long unbroken word, which would scroll a narrow screen sideways. #}
+      <dd class="break-words text-sm text-slate-100">{{ profile.email if profile.email else "Not set" }}</dd>
+    </div>
+    <div class="flex min-w-0 flex-col gap-1">
+      <dt class="text-sm font-medium text-slate-300">Role</dt>
+      <dd class="text-sm text-slate-100">{{ role }}</dd>
+    </div>
+  </dl>
+</section>
+<section aria-labelledby="password-heading" class="mt-8">
+  <h2 id="password-heading" class="text-lg font-semibold text-white">Change password</h2>
+  {% include "profile/_password_form.html" %}
+</section>
+{% endblock %}

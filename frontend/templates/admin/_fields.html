@@ -1,0 +1,34 @@
+{#
+  Field macros for the User_Admin forms. Callers pass `errors` (field name -> message) and `values`.
+#}
+{%- macro text_field(name, label, type, value, errors, autocomplete, required=true, prefix="") -%}
+  {%- set error = errors.get(name) -%}
+  {%- set field_id = prefix ~ name -%}
+  <div class="flex flex-col gap-1">
+    <label for="{{ field_id }}" class="text-sm font-medium text-slate-300">{{ label }}</label>
+    <input id="{{ field_id }}" type="{{ type }}" name="{{ name }}" autocomplete="{{ autocomplete }}"
+           {%- if value is not none %} value="{{ value }}"{% endif %}{% if required %} required{% endif %}
+           class="rounded-md border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-slate-100"
+           {%- if error %} aria-invalid="true" aria-describedby="{{ field_id }}-error"{% endif %}>
+    {%- if error %}
+    <p id="{{ field_id }}-error" class="text-sm text-red-100">{{ error }}</p>
+    {%- endif %}
+  </div>
+{%- endmacro -%}
+{%- macro role_field(roles, value, errors, prefix="") -%}
+  {%- set error = errors.get("role") -%}
+  {%- set field_id = prefix ~ "role" -%}
+  <div class="flex flex-col gap-1">
+    <label for="{{ field_id }}" class="text-sm font-medium text-slate-300">Role</label>
+    <select id="{{ field_id }}" name="role"
+            class="rounded-md border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-slate-100"
+            {%- if error %} aria-invalid="true" aria-describedby="{{ field_id }}-error"{% endif %}>
+      {% for role_value, role_label in roles.items() %}
+      <option value="{{ role_value }}"{% if value == role_value %} selected{% endif %}>{{ role_label }}</option>
+      {% endfor %}
+    </select>
+    {%- if error %}
+    <p id="{{ field_id }}-error" class="text-sm text-red-100">{{ error }}</p>
+    {%- endif %}
+  </div>
+{%- endmacro -%}

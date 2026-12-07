@@ -1,0 +1,30 @@
+{#
+  Context: `username` (redisplayed after a rejected submission), optional `errors`
+  (field name -> message), optional `csrf_token`.
+#}
+{% extends "base.html" %}
+{% import "auth/_fields.html" as fields with context %}
+{%- set errors = errors if errors is defined and errors else {} -%}
+{% block title %}Set up Mangarr{% endblock %}
+{% block content %}
+<section class="mx-auto max-w-md py-8" aria-labelledby="setup-heading">
+  <h1 id="setup-heading" class="text-2xl font-bold tracking-tight text-white">Set up Mangarr</h1>
+  <p class="mt-2 text-sm text-slate-300">Create the Administrator account. You can add more users after signing in.</p>
+  {#- Passwords are never sent back, so a rejected submission asks for them again. #}
+  <form method="post" action="{{ request.url.path }}"
+        class="mt-6 flex flex-col gap-3 rounded-md border border-slate-800 bg-slate-900 p-4">
+    {{ fields.csrf_field(csrf_token if csrf_token is defined else None) }}
+    {{ fields.field("username", "Username", "text", "username", errors, username if username is defined else "") }}
+    <p class="text-sm text-slate-300">3 to 32 letters, digits, underscores, full stops or hyphens.</p>
+    {{ fields.field("password", "Password", "password", "new-password", errors) }}
+    {{ fields.field("password_confirm", "Confirm password", "password", "new-password", errors) }}
+    <p class="text-sm text-slate-300">At least 8 characters.</p>
+    <div>
+      <button type="submit"
+              class="rounded-md bg-brand-600 px-4 py-2 text-sm font-medium text-white hover:bg-brand-500">
+        Create Administrator
+      </button>
+    </div>
+  </form>
+</section>
+{% endblock %}

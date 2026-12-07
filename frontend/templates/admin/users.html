@@ -1,0 +1,24 @@
+{#
+  Context: `users`, `roles` (role value -> label), `urls` (route paths, `{user_id}` filled per user),
+  optional `errors` and `values` for the new-user form, optional `notice` and `notice_level`.
+#}
+{% extends "base.html" %}
+{% block title %}Users · Mangarr{% endblock %}
+{% block notifications %}
+{%- if notice is defined and notice %}
+{%- with message = notice, level = notice_level if notice_level is defined else "info" %}
+{% include "partials/notification.html" %}
+{%- endwith %}
+{%- endif %}
+{% endblock %}
+{% block content %}
+<section aria-labelledby="users-heading">
+  <h1 id="users-heading" class="text-2xl font-bold tracking-tight text-white">Users</h1>
+  {#- The page already shows the notice above; the partial would repeat it out of band. #}
+  {% with notice = none %}{% include "admin/_user_list.html" %}{% endwith %}
+</section>
+<section aria-labelledby="create-heading" class="mt-8">
+  <h2 id="create-heading" class="text-lg font-semibold text-white">Create user</h2>
+  {% include "admin/_create_form.html" %}
+</section>
+{% endblock %}

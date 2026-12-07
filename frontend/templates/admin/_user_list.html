@@ -1,0 +1,50 @@
+{#
+  Context: `users`, `roles`, `urls`, optional `csrf_token`, optional `notice` and `notice_level`,
+  which the HTMX response sends as an out-of-band notification.
+  Globals: `constants` is the app.constants module.
+#}
+{%- macro action_button(account, url_key, label, confirm=none, danger=false) -%}
+  {%- set url = urls[url_key].format(user_id=account.id) -%}
+  {#- The plain form action keeps the button usable without JavaScript. #}
+  <form method="post" action="{{ url }}" hx-post="{{ url }}" hx-target="#user-list" hx-swap="outerHTML"
+        hx-disabled-elt="find button"{% if confirm %} hx-confirm="{{ confirm }}"{% endif %} class="inline-block">
+    {%- if csrf_token is defined and csrf_token %}
+    <input type="hidden" name="{{ constants.CSRF_FORM_FIELD }}" value="{{ csrf_token }}">
+    {%- endif %}
+    <button type="submit"
+            class="rounded-md border px-3 py-1 text-sm font-medium {{ 'border-red-700 text-red-100 hover:bg-red-950' if danger else 'border-slate-700 text-slate-100 hover:bg-slate-800' }}">
+      {{ label }}
+    </button>
+  </form>
+{%- endmacro -%}
+<div id="user-list">
+  <ul class="mt-4 flex flex-col divide-y divide-slate-800 rounded-md border border-slate-800 bg-slate-900" role="list">
+    {% for account in users %}
+    <li class="flex flex-wrap items-center justify-between gap-3 p-3">
+      <div class="min-w-0">
+        <p class="break-words text-sm font-medium text-white">{{ account.username }}</p>
+        <p class="break-words text-sm text-slate-300">{{ account.email if account.email else "No email address" }}</p>
+        <p class="text-sm text-slate-300">
+          {{ roles["admin"] if account.is_superuser else roles["standard"] }} ·
+          {{ "Active" if account.is_active else "Deactivated" }}
+        </p>
+      </div>
+      <div class="flex flex-wrap items-center gap-2">
+        <a href="{{ urls.user.format(user_id=account.id) }}"
+           class="rounded-md border border-slate-700 px-3 py-1 text-sm font-medium text-slate-100 hover:bg-slate-800">Edit</a>
+        {% if account.is_active %}
+        {{ action_button(account, "deactivate", "Deactivate", confirm="Deactivate " ~ account.username ~ " and sign them out everywhere?") }}
+        {% else %}
+        {{ action_button(account, "activate", "Reactivate") }}
+        {% endif %}
+        {{ action_button(account, "delete", "Delete", confirm="Delete " ~ account.username ~ "? Their sessions and history are removed; manga they added stay in the Library.", danger=true) }}
+      </div>
+    </li>
+    {% endfor %}
+  </ul>
+</div>
+{%- if notice is defined and notice %}
+{%- with message = notice, level = notice_level if notice_level is defined else "info", oob = true %}
+{% include "partials/notification.html" %}
+{%- endwith %}
+{%- endif %}

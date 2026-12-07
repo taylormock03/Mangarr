@@ -171,6 +171,20 @@ def _seed_manga_with_children(session):
 
 
 CHILD_MODELS = (Volume, Chapter, DownloadJob, UserMangaHistory)
+# --- user email ------------------------------------------------------------------------
+def test_several_users_may_have_no_email(db_session):
+    db_session.add_all([
+        User(username="first", email=None, password_hash="x"),
+        User(username="second", email=None, password_hash="x"),
+    ])
+    db_session.flush()
+    assert _count(db_session, User) == 2
+def test_duplicate_email_is_rejected(db_session_factory):
+    with session_scope(db_session_factory) as session:
+        session.add(User(username="first", email="same@example.com", password_hash="x"))
+    with pytest.raises(IntegrityError):
+        with session_scope(db_session_factory) as session:
+            session.add(User(username="second", email="same@example.com", password_hash="x"))
 
 
 def test_child_row_with_unknown_manga_is_rejected(db_session):

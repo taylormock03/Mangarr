@@ -11,7 +11,8 @@ class User(Base):
     __tablename__ = "users"
     id = Column(Integer, primary_key=True, autoincrement=True)
     username = Column(String(100), unique=True, nullable=False)
-    email = Column(String(255), unique=True, nullable=False)
+    # Optional; SQLite UNIQUE allows any number of NULLs, so only real addresses must differ.
+    email = Column(String(255), unique=True, nullable=True)
     password_hash = Column(String(255), nullable=False)
     is_active = Column(Boolean, default=True)
     is_superuser = Column(Boolean, default=False)

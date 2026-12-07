@@ -1,0 +1,30 @@
+{#
+  Context: `account`, `roles`, `urls`, `values`, optional `csrf_token`, optional `errors`,
+  optional `notice` and `notice_level`, which the HTMX response sends as an out-of-band notification.
+  Globals: `constants` is the app.constants module.
+#}
+{%- from "admin/_fields.html" import text_field, role_field -%}
+{%- set errors = errors if errors is defined and errors else {} -%}
+{%- set action = urls.user.format(user_id=account.id) -%}
+{#- The plain form action keeps the form usable without JavaScript. #}
+<form id="user-details-form" method="post" action="{{ action }}"
+      hx-post="{{ action }}" hx-swap="outerHTML" hx-disabled-elt="find button"
+      class="mt-4 flex max-w-md flex-col gap-3 rounded-md border border-slate-800 bg-slate-900 p-3">
+  {%- if csrf_token is defined and csrf_token %}
+  <input type="hidden" name="{{ constants.CSRF_FORM_FIELD }}" value="{{ csrf_token }}">
+  {%- endif %}
+  {{ text_field("username", "Username", "text", values.get("username", ""), errors, "off") }}
+  {{ text_field("email", "Email (optional)", "email", values.get("email", ""), errors, "off", required=false) }}
+  {{ role_field(roles, values.get("role"), errors) }}
+  <div>
+    <button type="submit"
+            class="rounded-md bg-brand-600 px-4 py-2 text-sm font-medium text-white hover:bg-brand-500">
+      Save changes
+    </button>
+  </div>
+</form>
+{%- if notice is defined and notice %}
+{%- with message = notice, level = notice_level if notice_level is defined else "info", oob = true %}
+{% include "partials/notification.html" %}
+{%- endwith %}
+{%- endif %}

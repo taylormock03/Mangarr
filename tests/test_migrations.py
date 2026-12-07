@@ -275,3 +275,53 @@ def test_downgrade_to_the_previous_revision_drops_the_new_columns(upgraded_db):
     assert "running_since" not in _columns(upgraded_db, "scheduled_tasks")
     names = ", ".join(MANGA_COLUMNS)
     assert _rows(upgraded_db, f"SELECT {names} FROM manga ORDER BY id") == MANGA
+# --- optional user email ----------------------------------------------------------
+EMAIL_PREVIOUS_REVISION = "0003_folder_and_check_state"
+def _insert_users_without_email(db_path, *rows):
+    with closing(sqlite3.connect(db_path)) as connection, connection:
+        connection.executemany(
+            "INSERT INTO users (id, username, email, password_hash, is_active, is_superuser)"
+            " VALUES (?, ?, ?, 'x', 1, 0)",
+            rows,
+        )
+def test_upgrade_allows_several_users_without_an_email(upgraded_db):
+    _insert_users_without_email(upgraded_db, (3, "first", None), (4, "second", None))
+    assert _rows(upgraded_db, "SELECT id, email FROM users WHERE id > 2 ORDER BY id") == [(3, None), (4, None)]
+def test_upgrade_keeps_email_addresses_unique(upgraded_db):
+    with pytest.raises(sqlite3.IntegrityError):
+        _insert_users_without_email(upgraded_db, (3, "copycat", "admin@example.com"))
+def test_upgrade_turns_a_blank_email_into_no_email(legacy_db):
+    cfg = _alembic_config(legacy_db)
+    command.upgrade(cfg, EMAIL_PREVIOUS_REVISION)
+    _insert_users_without_email(legacy_db, (3, "setup-admin", ""))
+    command.upgrade(cfg, "head")
+    assert _rows(legacy_db, "SELECT id, email FROM users ORDER BY id") == [
+        (1, "admin@example.com"),
+        (2, "reader@example.com"),
+        (3, None),
+    ]
+def test_upgrade_keeps_sessions_and_history_of_users(legacy_db):
+    cfg = _alembic_config(legacy_db)
+    command.upgrade(cfg, EMAIL_PREVIOUS_REVISION)
+    with closing(sqlite3.connect(legacy_db)) as connection, connection:
+        connection.execute(
+            "INSERT INTO user_sessions (user_id, token_hash, is_valid, expires_at)"
+            " VALUES (1, 'hash', 1, '2027-01-01 00:00:00.000000')"
+        )
+        connection.execute("INSERT INTO user_manga_searches (user_id, search_query) VALUES (1, 'q')")
+    command.upgrade(cfg, "head")
+    assert _rows(legacy_db, "SELECT user_id, token_hash FROM user_sessions") == [(1, "hash")]
+    assert _rows(legacy_db, "SELECT user_id, search_query FROM user_manga_searches") == [(1, "q")]
+def test_downgrade_restores_a_required_unique_email(upgraded_db):
+    _insert_users_without_email(upgraded_db, (3, "first", None), (4, "second", None))
+    command.downgrade(_alembic_config(upgraded_db), EMAIL_PREVIOUS_REVISION)
+    assert _rows(upgraded_db, "SELECT id, email FROM users ORDER BY id") == [
+        (1, "admin@example.com"),
+        (2, "reader@example.com"),
+        (3, "user-3@mangarr.invalid"),
+        (4, "user-4@mangarr.invalid"),
+    ]
+    with pytest.raises(sqlite3.IntegrityError):
+        _insert_users_without_email(upgraded_db, (5, "third", None))
+    with pytest.raises(sqlite3.IntegrityError):
+        _insert_users_without_email(upgraded_db, (5, "third", "admin@example.com"))

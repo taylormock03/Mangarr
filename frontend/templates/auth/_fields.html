@@ -1,0 +1,22 @@
+{#
+  Macros shared by the setup and sign-in forms. `errors` maps a field name to its message.
+#}
+{%- macro field(name, label, type, autocomplete, errors, value="") -%}
+  {%- set error = errors.get(name) -%}
+  <div class="flex flex-col gap-1">
+    <label for="{{ name }}" class="text-sm font-medium text-slate-300">{{ label }}</label>
+    <input id="{{ name }}" type="{{ type }}" name="{{ name }}" autocomplete="{{ autocomplete }}" required
+           {%- if type != "password" %} value="{{ value }}"{% endif %}
+           class="rounded-md border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-slate-100"
+           {%- if error %} aria-invalid="true" aria-describedby="{{ name }}-error"{% endif %}>
+    {%- if error %}
+    <p id="{{ name }}-error" class="text-sm text-red-100">{{ error }}</p>
+    {%- endif %}
+  </div>
+{%- endmacro -%}
+
+{%- macro csrf_field(csrf_token) -%}
+  {%- if csrf_token %}
+  <input type="hidden" name="{{ constants.CSRF_FORM_FIELD }}" value="{{ csrf_token }}">
+  {%- endif %}
+{%- endmacro -%}

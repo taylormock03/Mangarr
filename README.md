@@ -1,1 +1,106 @@
 # Mangarr
+
+Mangarr is a self-hosted manga library manager for MangaDex. You search MangaDex, add series to your library, and Mangarr downloads their volumes as ebooks, converts them to your preferred format and keeps them up to date as new chapters are released.
+
+## Features
+
+- Search MangaDex by title or author, with tag and status filters, and add one series or up to 50 at once.
+- Download volumes with [mangadex-downloader](https://github.com/mansuf/mangadex-downloader), then convert them to EPUB, CBZ, PDF, MOBI or AZW3 with Calibre. You can set the format for each series.
+- Scheduled update checks that queue newly released volumes. You can also start a check by hand.
+- A library dashboard and a detail page for each series, with custom titles, renaming, and deleting series or volumes (with or without their files).
+- Multiple user accounts with Administrator and Standard roles. Accounts lock out after repeated failed sign-ins, and every form is protected against cross-site request forgery.
+
+## How it runs
+
+Mangarr runs in one container as two processes, started and watched by a small supervisor:
+
+- **Web process:** Gunicorn with Uvicorn workers serving the web interface.
+- **Background worker:** a single process that runs downloads, conversions, update checks and bulk adds, at a lower CPU and I/O priority.
+
+The two processes share only the SQLite database. If the worker is offline, the web interface keeps working, queues new requests and shows a banner.
+
+## Running with Docker
+
+Build the image:
+
+```sh
+docker build -t mangarr .
+```
+
+Run it:
+
+```sh
+docker run -d --name mangarr \
+  -p 8000:8000 \
+  -v /path/to/mangarr-data:/data \
+  -v /path/to/manga:/data/library \
+  mangarr
+```
+
+Open `http://localhost:8000`. On first start the setup page creates the first Administrator account.
+
+- `/data` holds the database, its backups, the secret key and the cover cache.
+- `/data/library` is the default library folder, where downloaded volumes are stored. You can change it on the settings page.
+- The container runs as user and group `1000:1000`, so both mounted folders must be writable by that user.
+- The image includes Calibre and has a health check on `/health`.
+
+To build for both `linux/amd64` and `linux/arm64`, use `scripts/docker-build.sh` (it needs Docker Buildx; pass `--push` to publish the result).
+
+## Running locally
+
+Mangarr needs Python 3.10 or newer, and Calibre's `ebook-convert` and `ebook-meta` on `PATH` for format conversion.
+
+```sh
+python -m venv .venv
+.venv/bin/pip install -r requirements.txt
+.venv/bin/python main.py
+```
+
+`main.py` takes one command, `supervise` by default:
+
+| Command | What it does |
+|---|---|
+| `supervise` | Runs the migrate step, then starts the web process and the background worker and restarts them if they exit. This is what the container runs. |
+| `web` | Runs only the web process. |
+| `worker` | Runs only the background worker. Only one worker can run against a data folder at a time. |
+| `migrate` | Backs up the database and upgrades its schema, restoring the backup if the upgrade fails. |
+
+## Configuration
+
+Mangarr reads these environment variables. Everything else, such as the default format, preferred language, library folder and check interval, is set on the settings page.
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `MANGARR_DATA_DIR` | `./user-files` (`/data` in the image) | Folder for the database, backups, secret key and cover cache. |
+| `MANGARR_PORT` | `8000` | Port the web interface listens on. |
+| `MANGARR_WEB_WORKERS` | `2` | Number of web worker processes, from 1 to 8. |
+| `MANGARR_WORKER_NICE` | `10` | CPU nice level of the background worker, from 0 to 19. |
+| `MANGARR_WORKER_IO_CLASS` | `best-effort` | I/O priority class of the background worker: `best-effort` or `idle`. |
+| `MANGARR_SECRET_KEY` | generated | Secret key. If unset, one is generated on first start and stored in the data folder. |
+| `MANGARR_SECURE_COOKIES` | off | Marks session cookies as Secure. Turn it on when Mangarr is served over HTTPS. |
+| `MANGARR_DEBUG` | off | Serves the API docs at `/docs`, `/redoc` and `/openapi.json` to signed-in Administrators. |
+
+`MANGARR_SECURE_COOKIES` and `MANGARR_DEBUG` are turned on by `1`, `true` or `yes`.
+
+## Development
+
+Install the development dependencies and run the tests:
+
+```sh
+.venv/bin/pip install -r requirements-dev.txt
+.venv/bin/python -m pytest
+```
+
+The tests make no network calls. MangaDex responses, the downloader and Calibre are all replaced with fakes, and temporary files go under `tmp/`.
+
+To run the suite on the image's Python 3.12 instead of your local interpreter:
+
+```sh
+scripts/docker-test.sh
+```
+
+Database schema changes are Alembic revisions under `migrations/`.
+
+## License
+
+MIT. See [LICENSE](LICENSE).

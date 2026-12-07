@@ -1,0 +1,32 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "extends": ["config:recommended"],
+  "pip_requirements": {
+    "managerFilePatterns": ["/(^|/)requirements(-dev)?\\.txt$/"]
+  },
+  "dockerfile": {
+    "managerFilePatterns": ["/(^|/)Dockerfile$/"]
+  },
+  "customManagers": [
+    {
+      "customType": "regex",
+      "description": "Vendored frontend assets; one match spans the version and source URL so both are bumped together",
+      "managerFilePatterns": ["/^frontend/static/vendor/versions\\.json$/"],
+      "matchStrings": [
+        "\"package\":\\s*\"(?<depName>htmx\\.org|alpinejs|tailwindcss)\",\\s*\"version\":\\s*\"(?<currentValue>[^\"]+)\",[^}]*?\"source\":\\s*\"[^\"]*\""
+      ],
+      "datasourceTemplate": "npm",
+      "versioningTemplate": "npm"
+    }
+  ],
+  "packageRules": [
+    {
+      "description": "Renovate cannot re-download vendored files, so remind the reviewer to refresh them",
+      "matchManagers": ["custom.regex"],
+      "matchFileNames": ["frontend/static/vendor/versions.json"],
+      "prBodyNotes": [
+        "Re-download the vendored file and update its SHA-256 in `versions.json` (or rebuild the Tailwind stylesheet) before merging."
+      ]
+    }
+  ]
+}

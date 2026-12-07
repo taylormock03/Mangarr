@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import hashlib
 import secrets
-from datetime import datetime, timedelta
+from datetime import timedelta
 from typing import Any, Optional
 
 import bcrypt
@@ -21,7 +21,7 @@ from fastapi.testclient import TestClient
 from app import create_app
 from app.constants import CSRF_HEADER_NAME, SESSION_COOKIE_NAME
 from config.settings import Settings, load_settings
-from models.models import User, UserSession
+from models.models import User, UserSession, utc_now
 from services import worker_requests
 from services.interfaces import AppServices
 from tests.fakes import FakeCoverCache, FakeDownloadQueue, FakeMangaDexClient
@@ -53,7 +53,7 @@ def create_signed_in_user(session_factory, role: str = ADMIN, username: Optional
     token = secrets.token_urlsafe(32)
     csrf_token = secrets.token_urlsafe(32)
     # Naive UTC, matching the model column defaults.
-    now = datetime.utcnow()
+    now = utc_now()
     with session_factory() as session:
         username = username or f"{role}-{secrets.token_hex(4)}"
         user = User(

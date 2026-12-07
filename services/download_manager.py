@@ -16,7 +16,7 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from app.validators import is_uuid
 from config.paths import safe_join
-from models.models import DownloadJob, Manga, Volume
+from models.models import DownloadJob, Manga, Volume, utc_now
 from services.database_utils import read_settings_snapshot, run_write, session_scope
 from services.errors import ConflictError, ConversionError, DownloadError, NotFoundError
 from services.interfaces import CancelOutcome, DownloaderResult, DownloadScope, SettingsSnapshot
@@ -165,7 +165,7 @@ class DownloadManager:
         labels = [v.volume_label for v in _ordered(candidates) if v.volume_label not in busy]
         if not labels:
             return None
-        now = datetime.utcnow()
+        now = utc_now()
         job = DownloadJob(
             manga_id=manga_id,
             scope=scope,
@@ -185,7 +185,7 @@ class DownloadManager:
         return run_write(lambda s: self._cancel_in(s, job_id), self._session_factory)
 
     def _cancel_in(self, session: Session, job_id: int) -> CancelOutcome:
-        now = datetime.utcnow()
+        now = utc_now()
         changed = session.execute(
             update(DownloadJob)
             .where(DownloadJob.id == job_id, DownloadJob.state == STATE_QUEUED)
@@ -215,7 +215,7 @@ class DownloadManager:
         run_write(lambda s: self._retry_in(s, job_id), self._session_factory)
 
     def _retry_in(self, session: Session, job_id: int) -> None:
-        now = datetime.utcnow()
+        now = utc_now()
         # created_at moves to now so the retried job joins the back of the FIFO queue.
         changed = session.execute(
             update(DownloadJob)
@@ -275,7 +275,7 @@ class DownloadManager:
             lambda s: s.execute(
                 update(DownloadJob)
                 .where(DownloadJob.state.in_(RUNNING_STATES))
-                .values(state=STATE_QUEUED, updated_at=datetime.utcnow())
+                .values(state=STATE_QUEUED, updated_at=utc_now())
                 .execution_options(synchronize_session=False)
             ).rowcount,
             self._session_factory,
@@ -504,7 +504,7 @@ class DownloadManager:
     @staticmethod
     def _now(ctx: Any) -> datetime:
         clock = getattr(ctx, "clock", None)
-        return clock.now() if clock is not None and hasattr(clock, "now") else datetime.utcnow()
+        return clock.now() if clock is not None and hasattr(clock, "now") else utc_now()
 
     def _cancel_flag(self, job_id: int) -> bool:
         with session_scope(self._session_factory) as session:

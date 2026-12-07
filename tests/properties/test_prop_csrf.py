@@ -1,7 +1,7 @@
 """Property tests: a state-changing request from a signed-in user proceeds only with its Session's CSRF_Token."""
 import secrets
 import string
-from datetime import datetime, timedelta
+from datetime import timedelta
 
 import pytest
 from fastapi import Request
@@ -11,7 +11,7 @@ from sqlalchemy import text
 
 from app.constants import CSRF_FORM_FIELD, CSRF_HEADER_NAME
 from app.security import CSRF_FAILED_MESSAGE
-from models.models import Base, UserSession
+from models.models import Base, UserSession, utc_now
 from tests.fixtures.web import STANDARD, hash_session_token
 
 STATE_CHANGING_METHODS = ("POST", "PUT", "PATCH", "DELETE")
@@ -52,7 +52,7 @@ def _add_session(session_factory, user_id):
                 csrf_token=csrf_token,
                 ip_address="testclient",
                 is_valid=True,
-                expires_at=datetime.utcnow() + timedelta(days=7),
+                expires_at=utc_now() + timedelta(days=7),
             )
         )
         session.commit()

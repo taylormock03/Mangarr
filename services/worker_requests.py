@@ -11,7 +11,7 @@ from typing import Any, Iterable, Optional
 from sqlalchemy import delete, exists, func, insert, literal, select, update
 from sqlalchemy.orm import Session, sessionmaker
 
-from models.models import WorkerRequest
+from models.models import WorkerRequest, utc_now
 from services.database_utils import run_write, session_scope
 
 KIND_BULK_ADD = "bulk_add"
@@ -49,7 +49,7 @@ def _create_in(
     scope = _scope_value(scope)
     # The model has no user column; handlers read the submitter from the payload.
     payload = {**(payload or {}), "user_id": user_id}
-    now = datetime.utcnow()
+    now = utc_now()
     if kind != KIND_CHECK_NOW:
         req = WorkerRequest(
             kind=kind, scope=scope, payload=payload, state=STATE_PENDING, created_at=now, updated_at=now
@@ -153,7 +153,7 @@ def finish(
     """Mark ``req`` completed or failed with its result message."""
     if state not in FINISHED_STATES:
         raise ValueError(f"a worker request finishes as completed or failed, not {state!r}")
-    finished_at = now or datetime.utcnow()
+    finished_at = now or utc_now()
     run_write(
         lambda s: s.execute(
             update(WorkerRequest)
@@ -186,7 +186,7 @@ def cleanup_older_than(
     session_factory: Optional[sessionmaker] = None,
 ) -> int:
     """Delete completed and failed requests finished more than ``days`` days ago."""
-    cutoff = (now or datetime.utcnow()) - timedelta(days=days)
+    cutoff = (now or utc_now()) - timedelta(days=days)
     # updated_at is the finish time; created_at covers rows that never got one.
     finished_at = func.coalesce(WorkerRequest.updated_at, WorkerRequest.created_at)
     return run_write(

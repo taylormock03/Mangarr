@@ -15,7 +15,7 @@ from sqlalchemy import select
 from app.constants import MANGA_DETAIL
 from app.routers.library_dashboard import LIBRARY_COVER
 from app.routers.manga_detail import MANGA_NOT_FOUND_MESSAGE, MANGA_VOLUME_CHAPTERS, VOLUME_NOT_FOUND_MESSAGE
-from models.models import AppSettings, Chapter, Manga, UserMangaHistory, Volume
+from models.models import AppSettings, Chapter, Manga, UserMangaHistory, Volume, utc_now
 from tests.fixtures.web import STANDARD
 
 HTMX = {"HX-Request": "true"}
@@ -393,9 +393,9 @@ def test_chapter_list_without_htmx_is_a_full_page(web_client, add_manga, db_sess
 def test_opening_the_page_records_the_view(web_client, add_manga, db_session_factory):
     manga_id = add_manga()
     client = web_client(STANDARD)
-    before = datetime.utcnow()
+    before = utc_now()
     assert client.get(detail_url(manga_id)).status_code == 200
-    after = datetime.utcnow()
+    after = utc_now()
     rows = history(db_session_factory)
     assert [(row.user_id, row.manga_id) for row in rows] == [(client.user.id, manga_id)]
     assert before - timedelta(seconds=1) <= rows[0].viewed_at <= after + timedelta(seconds=1)

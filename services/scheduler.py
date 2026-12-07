@@ -29,7 +29,7 @@ class CheckAlreadyRunningError(ConflictError):
 
 class _UtcClock:
     def now(self) -> datetime:
-        # Naive UTC, matching the datetime.utcnow defaults stored by the models.
+        # Naive UTC, matching the naive DateTime columns the models store.
         return datetime.now(timezone.utc).replace(tzinfo=None)
 
 

@@ -18,7 +18,7 @@ class FakeClock:
     """Time only moves when a test advances it or the code under test sleeps."""
 
     def __init__(self, start: datetime = DEFAULT_START) -> None:
-        # Naive UTC, matching the datetime.utcnow defaults stored by the models.
+        # Naive UTC, matching the naive DateTime columns the models store.
         self._now = start
         self._monotonic = 0.0
         self.sleeps: list[float] = []

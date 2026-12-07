@@ -1,11 +1,14 @@
 """Database models for Manga management web application using SQLAlchemy."""
-from datetime import datetime
+from datetime import datetime, timezone
 from sqlalchemy import (
     Boolean, CheckConstraint, Column, DateTime, Float, ForeignKey, Index, Integer, String, Text,
     UniqueConstraint, JSON
 )
 from sqlalchemy.orm import declarative_base, relationship
 Base = declarative_base()
+def utc_now() -> datetime:
+    # Naive UTC: the DateTime columns are timezone-naive, and aware values would not compare with existing rows.
+    return datetime.now(timezone.utc).replace(tzinfo=None)
 class User(Base):
     """User account for authentication."""
     __tablename__ = "users"
@@ -16,8 +19,8 @@ class User(Base):
     password_hash = Column(String(255), nullable=False)
     is_active = Column(Boolean, default=True)
     is_superuser = Column(Boolean, default=False)
-    created_at = Column(DateTime, default=datetime.utcnow)
-    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+    created_at = Column(DateTime, default=utc_now)
+    updated_at = Column(DateTime, default=utc_now, onupdate=utc_now)
     sessions = relationship("UserSession", back_populates="user", cascade="all, delete-orphan")
     # No delete cascade: manga added by a deleted user stay in the Library.
     manga = relationship("Manga", back_populates="user")
@@ -46,7 +49,7 @@ class LoginAttempt(Base):
     username = Column(String(100), nullable=False)
     ip_address = Column(String(45))
     succeeded = Column(Boolean, default=False, nullable=False)
-    created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+    created_at = Column(DateTime, default=utc_now, nullable=False)
 class AppSettings(Base):
     """Global application settings shared by all users."""
     __tablename__ = "app_settings"
@@ -67,8 +70,8 @@ class AppSettings(Base):
     revision = Column(Integer, default=0, nullable=False)
     updated_at = Column(
         DateTime,
-        default=datetime.utcnow,
-        onupdate=datetime.utcnow
+        default=utc_now,
+        onupdate=utc_now
     )
 class Manga(Base):
     """Manga entry in user's library."""
@@ -98,8 +101,8 @@ class Manga(Base):
     # after a collision suffix, and NULL means "derive it from the Display_Title".
     folder_name = Column(String(500))
     latest_new_volume_at = Column(DateTime)
-    created_at = Column(DateTime, default=datetime.utcnow)
-    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+    created_at = Column(DateTime, default=utc_now)
+    updated_at = Column(DateTime, default=utc_now, onupdate=utc_now)
     # Relationships
     user = relationship("User", back_populates="manga")
     volumes = relationship("Volume", back_populates="manga", cascade="all, delete-orphan")
@@ -125,8 +128,8 @@ class Volume(Base):
     file_path = Column(String(1000))
     file_format = Column(String(20))
     file_state = Column(String(20), default="missing", nullable=False)  # missing, queued, downloaded, file-not-found
-    created_at = Column(DateTime, default=datetime.utcnow)
-    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+    created_at = Column(DateTime, default=utc_now)
+    updated_at = Column(DateTime, default=utc_now, onupdate=utc_now)
     # Relationships
     manga = relationship("Manga", back_populates="volumes")
 class Chapter(Base):
@@ -160,8 +163,8 @@ class DownloadJob(Base):
     # Set by the Web_App when the job was already claimed, so the worker stops it.
     cancel_requested = Column(Boolean, default=False, nullable=False)
     error_message = Column(Text)
-    created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
-    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+    created_at = Column(DateTime, default=utc_now, nullable=False)
+    updated_at = Column(DateTime, default=utc_now, onupdate=utc_now)
     # Relationships
     manga = relationship("Manga", back_populates="download_jobs")
 class WorkerRequest(Base):
@@ -176,8 +179,8 @@ class WorkerRequest(Base):
     payload = Column(JSON, default=dict)
     state = Column(String(20), default="pending", nullable=False)  # pending, running, completed, failed
     result_message = Column(Text)
-    created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
-    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+    created_at = Column(DateTime, default=utc_now, nullable=False)
+    updated_at = Column(DateTime, default=utc_now, onupdate=utc_now)
 class WorkerHeartbeat(Base):
     """Liveness record of the single Background_Worker, read by the Web_App."""
     __tablename__ = "worker_heartbeat"
@@ -202,8 +205,8 @@ class ScheduledTask(Base):
     # Set while a run is in progress so the Web_App can tell users a check is already running.
     running_since = Column(DateTime)
     failure_count = Column(Integer, default=0)
-    created_at = Column(DateTime, default=datetime.utcnow)
-    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+    created_at = Column(DateTime, default=utc_now)
+    updated_at = Column(DateTime, default=utc_now, onupdate=utc_now)
 class UserMangaSearch(Base):
     """History of manga searches performed by users."""
     __tablename__ = "user_manga_searches"
@@ -213,7 +216,7 @@ class UserMangaSearch(Base):
     search_query = Column(String(500), nullable=False)
     filters_applied = Column(Text)  # JSON: {"genres": ["action"], "status": "completed"}
     results_count = Column(Integer)
-    created_at = Column(DateTime, default=datetime.utcnow)
+    created_at = Column(DateTime, default=utc_now)
     # Relationships
     user = relationship("User", back_populates="search_history")
 class UserMangaHistory(Base):
@@ -223,7 +226,7 @@ class UserMangaHistory(Base):
     user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
     manga_id = Column(Integer, ForeignKey("manga.id", ondelete="CASCADE"), nullable=False)
     # View tracking
-    viewed_at = Column(DateTime, default=datetime.utcnow)
+    viewed_at = Column(DateTime, default=utc_now)
     spent_seconds = Column(Integer, default=0)
     is_favorite = Column(Boolean, default=False)
     # Relationships

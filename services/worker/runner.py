@@ -37,7 +37,7 @@ STOP_SIGNALS = (signal.SIGTERM, signal.SIGINT)
 
 class _SystemClock:
     def now(self) -> datetime:
-        # Naive UTC, matching the datetime.utcnow defaults stored by the models.
+        # Naive UTC, matching the naive DateTime columns the models store.
         return datetime.now(timezone.utc).replace(tzinfo=None)
 
     async def asleep(self, seconds: float) -> None:

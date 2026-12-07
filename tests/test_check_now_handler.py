@@ -1,6 +1,6 @@
 """Check-now Worker_Requests picked up by the poll loop and finished by the handler."""
 import asyncio
-from datetime import datetime, timedelta
+from datetime import timedelta
 from types import SimpleNamespace
 
 import pytest
@@ -38,12 +38,7 @@ class _Checker:
 @pytest.fixture
 def fake_created_at(monkeypatch, fake_clock):
     # Request creation stamps created_at itself, so it has to read the same clock the poll loop uses.
-    class _ClockDatetime(datetime):
-        @classmethod
-        def utcnow(cls):
-            return fake_clock.now()
-
-    monkeypatch.setattr(worker_requests, "datetime", _ClockDatetime)
+    monkeypatch.setattr(worker_requests, "utc_now", fake_clock.now)
 
 
 @pytest.fixture

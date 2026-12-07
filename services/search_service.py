@@ -4,14 +4,13 @@ from __future__ import annotations
 import json
 import logging
 from dataclasses import dataclass, field
-from datetime import datetime
 from typing import Literal, Optional
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.validators import ValidationError, validate_search_query, validate_status, validate_tags
-from models.models import Manga, UserMangaSearch
+from models.models import Manga, UserMangaSearch, utc_now
 from services.database_utils import run_write, session_scope
 from services.errors import DatabaseBusyError
 from services.interfaces import MangaDexClientProtocol, MangaMeta, SearchPage
@@ -194,7 +193,7 @@ class SearchService:
                     search_query=query,
                     filters_applied=filters,
                     results_count=results_count,
-                    created_at=datetime.utcnow(),
+                    created_at=utc_now(),
                 )
             )
 

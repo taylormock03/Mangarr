@@ -9,7 +9,7 @@ from sqlalchemy import select
 
 from app import MANGADEX_UNAVAILABLE_MESSAGE, constants
 from app.routers.library_add import STATUS_POLL_SECONDS
-from models.models import Manga, WorkerRequest
+from models.models import Manga, WorkerRequest, utc_now
 from services import worker_requests
 from services.database_utils import get_or_create_app_settings
 from services.errors import MangaDexUnavailableError
@@ -140,7 +140,7 @@ def is_polling(html, url):
 async def run_worker(mangadex_client, download_queue):
     # The registered handler does the work; claiming mirrors the worker's poll loop.
     ctx = SimpleNamespace(mangadex_client=mangadex_client, download_manager=download_queue, clock=None)
-    while (req := worker_requests.claim_next(datetime.utcnow())) is not None:
+    while (req := worker_requests.claim_next(utc_now())) is not None:
         await handle_bulk_add(req, ctx)
 
 
@@ -291,7 +291,7 @@ def test_submit_creates_one_pending_request_per_manga_and_shows_the_polling_stat
 def test_status_view_keeps_polling_while_an_item_is_running(client, db_session_factory):
     submit_bulk(client, [str(uuid.uuid4()), str(uuid.uuid4())])
     url = status_url_of(db_session_factory)
-    worker_requests.claim_next(datetime.utcnow())
+    worker_requests.claim_next(utc_now())
 
     response = client.get(url, headers=HTMX)
 
@@ -303,7 +303,7 @@ def test_status_view_keeps_polling_while_an_item_is_running(client, db_session_f
 def test_status_view_keeps_polling_while_one_item_is_still_pending(client, db_session_factory):
     submit_bulk(client, [str(uuid.uuid4()), str(uuid.uuid4())])
     url = status_url_of(db_session_factory)
-    first = worker_requests.claim_next(datetime.utcnow())
+    first = worker_requests.claim_next(utc_now())
     worker_requests.finish(first, worker_requests.STATE_FAILED, "not_found")
 
     response = client.get(url, headers=HTMX)

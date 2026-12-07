@@ -1,7 +1,6 @@
 """The activity page with Download_Jobs and worker status."""
 from __future__ import annotations
 
-from datetime import datetime
 from typing import Any
 
 from fastapi import APIRouter, Depends, Request
@@ -11,7 +10,7 @@ from sqlalchemy.orm import Session
 
 from app import constants, render
 from app.dependencies import get_db
-from models.models import DownloadJob, Manga
+from models.models import DownloadJob, Manga, utc_now
 from services.download_manager import ACTIVE_STATES, STATE_FAILED
 from services.worker_status import get_worker_status
 
@@ -68,7 +67,7 @@ def _context(db: Session) -> dict[str, Any]:
         "refresh_seconds": JOBS_REFRESH_SECONDS,
         "jobs_changed_event": JOBS_CHANGED_EVENT,
         # Read here rather than reusing the banner's cached status so a poll shows the current activity.
-        "activity_worker_status": get_worker_status(db, datetime.utcnow()),
+        "activity_worker_status": get_worker_status(db, utc_now()),
     }
 
 

@@ -1,10 +1,9 @@
 """Check-now requests for a scope that already has a pending or running one reuse it."""
-from datetime import datetime
 from hypothesis import HealthCheck, given, settings
 from hypothesis import strategies as st
 from sqlalchemy import delete, select
 
-from models.models import WorkerRequest
+from models.models import WorkerRequest, utc_now
 from services import worker_requests
 from services.worker_requests import (
     ACTIVE_STATES,
@@ -78,7 +77,7 @@ def _apply(op, model, factory):
         model.rows[req.id] = (KIND_RENAME, _stored(op[1]), STATE_PENDING)
         model.objects[req.id] = req
     elif name == "claim":
-        claimed = worker_requests.claim_next(datetime.utcnow(), session_factory=factory)
+        claimed = worker_requests.claim_next(utc_now(), session_factory=factory)
         pending = [row_id for row_id, row in model.rows.items() if row[2] == STATE_PENDING]
         if claimed is None:
             assert not pending

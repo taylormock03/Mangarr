@@ -14,7 +14,7 @@ from app import constants, error_response, render
 from app.dependencies import current_user, get_db, get_settings, is_htmx
 from app.routers.library_dashboard import LIBRARY_COVER
 from app.validators import CUSTOM_TITLE_MAX, is_uuid
-from models.models import Chapter, Manga, User, UserMangaHistory, Volume
+from models.models import Chapter, Manga, User, UserMangaHistory, Volume, utc_now
 from services.database_utils import run_write
 from services.file_registration import refresh_file_states
 from services.interfaces import SettingsSnapshot
@@ -93,9 +93,9 @@ def _record_view(user: Optional[User], manga_id: int) -> None:
             .limit(1)
         ).first()
         if entry is None:
-            session.add(UserMangaHistory(user_id=user.id, manga_id=manga_id, viewed_at=datetime.utcnow()))
+            session.add(UserMangaHistory(user_id=user.id, manga_id=manga_id, viewed_at=utc_now()))
         else:
-            entry.viewed_at = datetime.utcnow()
+            entry.viewed_at = utc_now()
 
     run_write(write)
 

@@ -10,7 +10,7 @@ from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import sessionmaker
 
-from models.models import DownloadJob, Manga
+from models.models import DownloadJob, Manga, utc_now
 from services.database_utils import session_scope
 from services.download_manager import STATE_CONVERTING, STATE_FAILED
 from services.errors import DatabaseBusyError, DownloadError
@@ -25,7 +25,7 @@ ACTIVITY_MAX_LENGTH = 100
 
 def _now(ctx: Any) -> datetime:
     clock = getattr(ctx, "clock", None)
-    return clock.now() if clock is not None else datetime.utcnow()
+    return clock.now() if clock is not None else utc_now()
 
 
 class DownloadJobHandler:

@@ -1,14 +1,14 @@
 """Check-now endpoints: request creation, same-scope reuse and the worker-offline notice."""
 import re
 import uuid
-from datetime import datetime, timedelta
+from datetime import timedelta
 
 import pytest
 from sqlalchemy import select
 
 from app import constants
 from app.routers.checks import CHECK_RUNNING_MESSAGE, MANGA_NOT_FOUND_MESSAGE, OFFLINE_NOTICE
-from models.models import Manga, ScheduledTask, WorkerHeartbeat, WorkerRequest
+from models.models import Manga, ScheduledTask, WorkerHeartbeat, WorkerRequest, utc_now
 from services.worker_requests import KIND_CHECK_NOW, STATE_COMPLETED, STATE_PENDING, STATE_RUNNING
 from tests import stand_in_gate
 
@@ -40,7 +40,7 @@ def client(web_client):
 
 @pytest.fixture
 def worker_online(db_session_factory):
-    set_heartbeat(db_session_factory, datetime.utcnow())
+    set_heartbeat(db_session_factory, utc_now())
 
 
 def set_heartbeat(session_factory, last_seen_at):
@@ -58,7 +58,7 @@ def add_manga(session_factory, title="Blue Sky"):
 
 
 def add_request(session_factory, scope, state):
-    now = datetime.utcnow()
+    now = utc_now()
     with session_factory() as session:
         req = WorkerRequest(
             kind=KIND_CHECK_NOW, scope=scope, payload={}, state=state, created_at=now, updated_at=now
@@ -70,7 +70,7 @@ def add_request(session_factory, scope, state):
 
 def mark_check_running(session_factory):
     with session_factory() as session:
-        session.add(ScheduledTask(running_since=datetime.utcnow()))
+        session.add(ScheduledTask(running_since=utc_now()))
         session.commit()
 
 
@@ -245,7 +245,7 @@ def test_check_already_running_warns_even_with_a_pending_request(client, db_sess
 )
 def test_offline_worker_still_gets_the_request_and_the_user_is_told(client, db_session_factory, last_seen_ago):
     if last_seen_ago is not None:
-        set_heartbeat(db_session_factory, datetime.utcnow() - last_seen_ago)
+        set_heartbeat(db_session_factory, utc_now() - last_seen_ago)
 
     response = check_library(client)
 
@@ -288,7 +288,7 @@ def test_offline_worker_ignores_a_running_mark_it_left_behind(client, db_session
 
 
 def test_worker_just_inside_the_threshold_counts_as_online(client, db_session_factory):
-    set_heartbeat(db_session_factory, datetime.utcnow() - timedelta(seconds=30))
+    set_heartbeat(db_session_factory, utc_now() - timedelta(seconds=30))
 
     response = check_library(client)
 

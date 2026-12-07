@@ -22,7 +22,7 @@ from app.routers.downloads import (
     RETRY_NOT_FAILED_MESSAGE,
     RETRY_VOLUMES_BUSY_MESSAGE,
 )
-from models.models import DownloadJob, Manga, Volume, WorkerHeartbeat
+from models.models import DownloadJob, Manga, Volume, WorkerHeartbeat, utc_now
 from services import worker_requests
 from services.download_manager import DownloadManager
 from services.interfaces import AppServices
@@ -179,13 +179,13 @@ def set_heartbeat(session_factory, last_seen_at: Optional[datetime], activity_te
 
 @pytest.fixture
 def worker_online(db_session_factory):
-    set_heartbeat(db_session_factory, _whole_seconds(datetime.utcnow()))
+    set_heartbeat(db_session_factory, _whole_seconds(utc_now()))
 
 
 @pytest.fixture(params=["no-heartbeat", "stale-heartbeat"])
 def worker_offline(request, db_session_factory):
     if request.param == "stale-heartbeat":
-        set_heartbeat(db_session_factory, _whole_seconds(datetime.utcnow() - timedelta(minutes=5)), "Downloading X")
+        set_heartbeat(db_session_factory, _whole_seconds(utc_now() - timedelta(minutes=5)), "Downloading X")
     else:
         set_heartbeat(db_session_factory, None)
 
@@ -542,7 +542,7 @@ def test_retrying_a_failed_job_queues_it_at_the_back_of_the_queue(client, db_ses
         db_session_factory, manga_id, "failed", ["1", "2"], error_message="boom", created_at=datetime(2024, 1, 1)
     )
     waiting_id = add_job(db_session_factory, manga_id, "queued", ["3"], created_at=datetime(2024, 1, 2))
-    started = datetime.utcnow()
+    started = utc_now()
 
     response = retry(client, failed_id)
 
@@ -680,7 +680,7 @@ def test_a_retry_is_accepted_while_the_worker_is_offline(client, db_session_fact
 
 
 def test_an_online_worker_shows_its_heartbeat_and_activity(client, db_session_factory):
-    seen = _whole_seconds(datetime.utcnow() - timedelta(seconds=5))
+    seen = _whole_seconds(utc_now() - timedelta(seconds=5))
     set_heartbeat(db_session_factory, seen, "Downloading Blue Sky")
 
     status = activity_page(client).status
@@ -694,7 +694,7 @@ def test_an_online_worker_shows_its_heartbeat_and_activity(client, db_session_fa
 
 @pytest.mark.parametrize("stored", ["idle", "", None])
 def test_an_online_worker_with_nothing_to_do_shows_idle(client, db_session_factory, stored):
-    set_heartbeat(db_session_factory, _whole_seconds(datetime.utcnow()), stored)
+    set_heartbeat(db_session_factory, _whole_seconds(utc_now()), stored)
 
     status = activity_page(client).status
 
@@ -703,7 +703,7 @@ def test_an_online_worker_with_nothing_to_do_shows_idle(client, db_session_facto
 
 
 def test_a_stale_heartbeat_shows_the_worker_offline_with_its_last_heartbeat(client, db_session_factory):
-    seen = _whole_seconds(datetime.utcnow() - timedelta(minutes=5))
+    seen = _whole_seconds(utc_now() - timedelta(minutes=5))
     set_heartbeat(db_session_factory, seen, "Downloading Blue Sky")
 
     status = activity_page(client).status
@@ -723,7 +723,7 @@ def test_a_worker_that_never_reported_shows_offline_and_never(client, db_session
 
 
 def test_the_activity_text_is_escaped(client, db_session_factory):
-    set_heartbeat(db_session_factory, _whole_seconds(datetime.utcnow()), "Downloading <b>Blue</b>")
+    set_heartbeat(db_session_factory, _whole_seconds(utc_now()), "Downloading <b>Blue</b>")
 
     response = client.get(constants.ACTIVITY)
 
@@ -739,7 +739,7 @@ def test_each_poll_refreshes_the_worker_status_out_of_band(client, db_session_fa
     assert before.status_section["hx-swap-oob"] == "true"
     assert before.status["Status"] == "Offline"
 
-    set_heartbeat(db_session_factory, _whole_seconds(datetime.utcnow()), "Converting Blue Sky")
+    set_heartbeat(db_session_factory, _whole_seconds(utc_now()), "Converting Blue Sky")
     _, after = jobs_partial(client)
 
     assert after.status_section["hx-swap-oob"] == "true"

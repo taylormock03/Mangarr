@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 from sqlalchemy import select
 
-from models.models import AppSettings, DownloadJob, Manga, Volume
+from models.models import AppSettings, DownloadJob, Manga, Volume, utc_now
 from services.database_utils import session_scope
 from services.download_manager import TIMEOUT_MESSAGE, DownloadManager
 from services.downloader_runner import DOWNLOAD_TIMEOUT_SECONDS, DownloaderRunner
@@ -105,7 +105,7 @@ def _context(manager, *, downloader=None, converter=None, registrar=None, clock=
 
 
 async def _run_next(manager, ctx):
-    job = manager.claim_next_job(datetime.utcnow())
+    job = manager.claim_next_job(utc_now())
     assert job is not None
     return job.id, await manager.run_job(job, ctx)
 
@@ -299,8 +299,8 @@ async def test_retry_returns_a_failed_job_to_the_back_of_the_queue(db_session_fa
     assert job.created_at > old
     assert _volumes(db_session_factory, manga_id)["1"][0] == "queued"
     # The job queued after the failure runs first.
-    assert manager.claim_next_job(datetime.utcnow()).id == second
-    assert manager.claim_next_job(datetime.utcnow()).id == first
+    assert manager.claim_next_job(utc_now()).id == second
+    assert manager.claim_next_job(utc_now()).id == first
 
 
 @pytest.mark.parametrize("state", ["queued", "downloading", "completed", "cancelled"])

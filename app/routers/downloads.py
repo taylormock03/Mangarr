@@ -1,7 +1,6 @@
 """Download_Job enqueue, cancel and retry actions."""
 from __future__ import annotations
 
-from datetime import datetime
 from typing import Optional
 
 from fastapi import APIRouter, Depends, Form, Path, Request
@@ -11,7 +10,7 @@ from sqlalchemy.orm import Session
 from app import constants, error_response, render
 from app.dependencies import get_db, get_services, is_htmx
 from app.validators import ValidationError
-from models.models import DownloadJob, Manga
+from models.models import DownloadJob, Manga, utc_now
 from services.download_manager import SCOPE_ALL, SCOPE_CONVERT, SCOPE_MISSING, SCOPE_ONE, SCOPES, STATE_FAILED
 from services.errors import ConflictError, NotFoundError
 from services.interfaces import AppServices
@@ -51,7 +50,7 @@ _QUEUED = {
 
 
 def _worker_online(db: Session) -> bool:
-    return get_worker_status(db, datetime.utcnow()).online
+    return get_worker_status(db, utc_now()).online
 
 
 def _notify(request: Request, message: str, level: str, redirect_to: str, changed: bool) -> Response:

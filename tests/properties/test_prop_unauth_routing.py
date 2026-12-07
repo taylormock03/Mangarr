@@ -1,7 +1,7 @@
 """Property test: requests without a valid session are sent to sign-in (full page) or refused with 401 (HTMX)."""
 import re
 import string
-from datetime import datetime, timedelta
+from datetime import timedelta
 from urllib.parse import urlsplit
 
 import pytest
@@ -12,7 +12,7 @@ from app import API_DOCS_PATHS
 from app.constants import SESSION_COOKIE_NAME
 from app.worker_banner import WORKER_BANNER_PATH
 from config.settings import load_settings
-from models.models import UserSession
+from models.models import UserSession, utc_now
 from tests.fixtures.web import ADMIN, STANDARD, create_signed_in_user, hash_session_token
 
 SIGN_IN = "/sign-in"
@@ -77,7 +77,7 @@ def stale_tokens(db_session_factory):
     with db_session_factory() as session:
         session.query(UserSession).filter_by(token_hash=hash_session_token(invalidated)).update({"is_valid": False})
         session.query(UserSession).filter_by(token_hash=hash_session_token(expired)).update(
-            {"expires_at": datetime.utcnow() - timedelta(seconds=1)}
+            {"expires_at": utc_now() - timedelta(seconds=1)}
         )
         session.commit()
     return {"invalidated": invalidated, "expired": expired, "deactivated_user": deactivated}

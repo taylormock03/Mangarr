@@ -11,7 +11,6 @@ import os
 import shutil
 from collections import Counter
 from dataclasses import dataclass
-from datetime import datetime
 from pathlib import Path
 from typing import Any, Optional, Union
 
@@ -20,7 +19,7 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from app.validators import ValidationError, safe_name, validate_custom_title
 from config.paths import UnsafePathError, safe_join
-from models.models import DownloadJob, Manga, Volume, WorkerRequest
+from models.models import DownloadJob, Manga, Volume, WorkerRequest, utc_now
 from services import worker_requests
 from services.database_utils import read_settings_snapshot, run_write, session_scope
 from services.errors import ConflictError, NotFoundError
@@ -79,7 +78,7 @@ def _record_id(value: Union[Any, int]) -> int:
 def _lock_manga(session: Session, manga_id: int) -> None:
     # SQLite takes the write lock on the first write, so every later read in the transaction is current.
     result = session.execute(
-        update(Manga).where(Manga.id == manga_id).values(updated_at=datetime.utcnow())
+        update(Manga).where(Manga.id == manga_id).values(updated_at=utc_now())
     )
     if result.rowcount != 1:
         raise NotFoundError(f"manga {manga_id} does not exist")
@@ -189,7 +188,7 @@ def _cancel_queued_jobs(session: Session, manga_id: int) -> int:
     return session.execute(
         update(DownloadJob)
         .where(DownloadJob.manga_id == manga_id, DownloadJob.state == "queued")
-        .values(state="cancelled", updated_at=datetime.utcnow())
+        .values(state="cancelled", updated_at=utc_now())
     ).rowcount
 
 
@@ -286,7 +285,7 @@ def set_custom_title(
         result = session.execute(
             update(Manga)
             .where(Manga.id == manga_id)
-            .values(custom_title=value, updated_at=datetime.utcnow())
+            .values(custom_title=value, updated_at=utc_now())
         )
         if result.rowcount != 1:
             raise NotFoundError(f"manga {manga_id} does not exist")
@@ -311,7 +310,7 @@ def set_format_override(
         result = session.execute(
             update(Manga)
             .where(Manga.id == manga_id)
-            .values(format_override=value, updated_at=datetime.utcnow())
+            .values(format_override=value, updated_at=utc_now())
         )
         if result.rowcount != 1:
             raise NotFoundError(f"manga {manga_id} does not exist")

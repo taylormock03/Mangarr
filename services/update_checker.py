@@ -9,7 +9,7 @@ from typing import Any, Optional
 
 from sqlalchemy.orm import Session, sessionmaker
 
-from models.models import Chapter, Manga, Volume
+from models.models import Chapter, Manga, Volume, utc_now
 from services.database_utils import read_settings_snapshot, run_write, session_scope
 from services.errors import MangaDexError
 from services.interfaces import (
@@ -83,7 +83,7 @@ class UpdateChecker:
         self.clock = clock
 
     def _now(self) -> datetime:
-        return self.clock.now() if self.clock is not None else datetime.utcnow()
+        return self.clock.now() if self.clock is not None else utc_now()
 
     def _settings(self) -> SettingsSnapshot:
         with session_scope(self.session_factory) as session:

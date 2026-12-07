@@ -16,7 +16,7 @@ from typing import Optional
 from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
-from models.models import LoginAttempt, User, UserSession
+from models.models import LoginAttempt, User, UserSession, utc_now
 from services.errors import StartupError
 
 BCRYPT_ROUNDS = 12
@@ -97,7 +97,7 @@ def record_attempt(
         username=username,
         ip_address=ip,
         succeeded=succeeded,
-        created_at=now or datetime.utcnow(),
+        created_at=now or utc_now(),
     )
     session.add(attempt)
     session.flush()
@@ -109,7 +109,7 @@ def is_locked_out(session: Session, username: str, now: Optional[datetime] = Non
 
     Counted from the database, so failures recorded by any Web_Worker count.
     """
-    now = now or datetime.utcnow()
+    now = now or utc_now()
     # The earliest failure that can still matter starts a window ending inside the lockout.
     horizon = now - LOCKOUT_DURATION - LOCKOUT_WINDOW
     failures = session.scalars(
@@ -138,7 +138,7 @@ def authenticate(
     now: Optional[datetime] = None,
 ) -> AuthResult:
     """Check credentials against stored users only and record the attempt."""
-    now = now or datetime.utcnow()
+    now = now or utc_now()
     if is_locked_out(session, username, now):
         # Not recorded, so repeated tries during a lockout do not extend it.
         return AuthResult(success=False, message=LOCKED_OUT_MESSAGE, locked_out=True)
@@ -161,7 +161,7 @@ def create_session(
     now: Optional[datetime] = None,
 ) -> tuple[str, UserSession]:
     """Return the raw Session_Token for the cookie and the stored row, which holds only its hash."""
-    now = now or datetime.utcnow()
+    now = now or utc_now()
     token = secrets.token_urlsafe(SESSION_TOKEN_BYTES)
     record = UserSession(
         user_id=user_id,
@@ -181,7 +181,7 @@ def resolve_session(session: Session, token: Optional[str], now: Optional[dateti
     """Return the valid, unexpired session of an active user for ``token``, else None."""
     if not token:
         return None
-    now = now or datetime.utcnow()
+    now = now or utc_now()
     record = session.scalars(select(UserSession).where(UserSession.token_hash == hash_session_token(token))).first()
     if record is None or not record.is_valid or record.expires_at <= now:
         return None

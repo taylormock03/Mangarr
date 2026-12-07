@@ -1,7 +1,6 @@
 """Check-now actions for the whole Library or one manga."""
 from __future__ import annotations
 
-from datetime import datetime
 from typing import Optional
 
 from fastapi import APIRouter, Depends, Path, Request
@@ -11,7 +10,7 @@ from sqlalchemy.orm import Session
 
 from app import constants, render
 from app.dependencies import current_user, get_db, get_services, is_htmx
-from models.models import Manga, ScheduledTask, User
+from models.models import Manga, ScheduledTask, User, utc_now
 from services.interfaces import AppServices
 from services.worker_requests import KIND_CHECK_NOW, STATE_RUNNING
 from services.worker_status import get_worker_status
@@ -54,7 +53,7 @@ def _request_check(
     redirect_to: str,
 ) -> Response:
     worker_requests = services.worker_requests
-    online = get_worker_status(db, datetime.utcnow()).online
+    online = get_worker_status(db, utc_now()).online
     # Looked up first only to word the notice; create() itself does the race-free reuse.
     existing = worker_requests.find_active(KIND_CHECK_NOW, manga_id)
     if existing is not None and existing.state == STATE_RUNNING:

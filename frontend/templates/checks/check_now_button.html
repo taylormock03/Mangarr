@@ -1,0 +1,32 @@
+{#
+  Context: optional `manga_id` (omit or None for the whole Library), optional `csrf_token`,
+  optional `notice` and `notice_level`, which the check-now response sends as an out-of-band notification.
+  Globals: `constants` is the app.constants module.
+#}
+{%- set scope_id = manga_id if manga_id is defined and manga_id is not none else none -%}
+{%- if scope_id is none -%}
+  {%- set action = constants.CHECK_NOW_LIBRARY -%}
+  {%- set label = "Check Library now" -%}
+  {%- set form_id = "check-now-library" -%}
+{%- else -%}
+  {%- set action = constants.CHECK_NOW_MANGA.format(manga_id=scope_id) -%}
+  {%- set label = "Check now" -%}
+  {%- set form_id = "check-now-manga-" ~ scope_id -%}
+{%- endif -%}
+{#- The plain form action keeps the button usable without JavaScript. #}
+<form id="{{ form_id }}" method="post" action="{{ action }}"
+      hx-post="{{ action }}" hx-swap="outerHTML" hx-disabled-elt="find button"
+      class="inline-block">
+  {%- if csrf_token is defined and csrf_token %}
+  <input type="hidden" name="{{ constants.CSRF_FORM_FIELD }}" value="{{ csrf_token }}">
+  {%- endif %}
+  <button type="submit"
+          class="rounded-md border border-slate-700 bg-slate-900 px-3 py-2 text-sm font-medium text-slate-100 hover:bg-slate-800 hover:text-white">
+    {{ label }}
+  </button>
+</form>
+{%- if notice is defined and notice %}
+{%- with message = notice, level = notice_level if notice_level is defined else "info", oob = true %}
+{% include "partials/notification.html" %}
+{%- endwith %}
+{%- endif %}

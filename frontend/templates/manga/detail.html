@@ -1,0 +1,72 @@
+{#
+  Context: `manga` (Manga), `title`, `alternative_titles` (language, title pairs), `authors`, `artists`,
+  `tags`, `mangadex_url`, `cover_url`, `volumes`, `volume_total`, `chapter_total`, `preferred_language`,
+  `chapters_url`, `unknown_label`, `file_state_labels`, `format_labels`, `format_choices`,
+  `default_format`, `target_format`, `custom_title_max`, `parts_url`, `manga_changed_event`,
+  `jobs_changed_event`, `polling`, `refresh_seconds`, `csrf_token`.
+  Globals: `constants` is the app.constants module.
+#}
+{% extends "base.html" %}
+{% block title %}{{ title }} · Mangarr{% endblock %}
+{% block content %}
+{%- set enqueue_url = constants.DOWNLOAD_ENQUEUE.format(manga_id=manga.id) -%}
+<article aria-labelledby="manga-heading">
+  <div class="flex flex-col gap-6 sm:flex-row">
+    <img src="{{ cover_url }}" alt="Cover of {{ title }}" decoding="async"
+         class="cover w-48 max-w-full shrink-0 self-start rounded-md">
+    {% include "manga/_overview.html" %}
+  </div>
+
+  <section aria-labelledby="actions-heading" class="mt-6 rounded-md border border-slate-800 bg-slate-900 p-4">
+    <h2 id="actions-heading" class="text-lg font-semibold text-white">Actions</h2>
+    <div class="mt-3 flex flex-wrap items-center gap-2">
+      {#- Download responses carry an out-of-band notification, so nothing on the page is swapped. #}
+      {% for scope, label in (("missing", "Download missing"), ("all", "Download all"), ("convert", "Convert all")) %}
+      <form method="post" action="{{ enqueue_url }}" hx-post="{{ enqueue_url }}" hx-swap="none"
+            hx-disabled-elt="find button" class="inline-block">
+        {% include "library_manage/_csrf.html" %}
+        <input type="hidden" name="scope" value="{{ scope }}">
+        <button type="submit"
+                class="rounded-md border border-slate-700 bg-slate-900 px-3 py-2 text-sm font-medium text-slate-100 hover:bg-slate-800 hover:text-white">
+          {{ label }}
+        </button>
+      </form>
+      {% endfor %}
+      {% with manga_id = manga.id %}{% include "checks/check_now_button.html" %}{% endwith %}
+      {%- set delete_url = constants.MANAGE_DELETE_MANGA.format(manga_id=manga.id) %}
+      {#- Posted without the confirmation field, so the response is the confirmation dialog. #}
+      <form method="post" action="{{ delete_url }}" hx-post="{{ delete_url }}" hx-target="#manga-manage-panel"
+            hx-swap="innerHTML" hx-disabled-elt="find button" class="inline-block">
+        {% include "library_manage/_csrf.html" %}
+        <button type="submit"
+                class="rounded-md border border-red-700 bg-red-950 px-3 py-2 text-sm font-medium text-red-100 hover:bg-red-800">
+          Delete manga
+        </button>
+      </form>
+    </div>
+
+    {% include "manga/_manage_forms.html" %}
+    {#- Management responses (confirmation dialogs, saved forms) are shown here. #}
+    <div id="manga-manage-panel" class="mt-4" aria-live="polite"></div>
+  </section>
+
+  <section aria-labelledby="volumes-heading" class="mt-6">
+    <h2 id="volumes-heading" class="text-lg font-semibold text-white">Volumes</h2>
+    {% if volumes %}
+    <ul class="mt-3 flex flex-col gap-2" role="list">
+      {% for volume in volumes %}
+      {% include "manga/_volume.html" %}
+      {% endfor %}
+    </ul>
+    {% else %}
+    <p class="mt-3 text-sm text-slate-300">No volumes are available yet in {{ preferred_language }}.</p>
+    {% endif %}
+  </section>
+
+  {#- The actions above send these events. A download refreshes only the volumes, so text typed
+      into the forms is kept. #}
+  <div hidden hx-get="{{ parts_url }}" hx-trigger="{{ manga_changed_event }} from:body" hx-swap="none"></div>
+  <div hidden hx-get="{{ parts_url }}?volumes_only=true" hx-trigger="{{ jobs_changed_event }} from:body" hx-swap="none"></div>
+  {% include "manga/_download_poll.html" %}
+</article>
+{% endblock %}

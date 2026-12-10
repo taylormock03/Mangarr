@@ -1,0 +1,30 @@
+{#
+  Context: `account` (the User being edited), `roles`, `urls`, `values` (details as shown or typed),
+  optional `errors` (details form), optional `password_errors`, optional `notice` and `notice_level`.
+#}
+{% extends "base.html" %}
+{% block title %}Edit user · Mangarr{% endblock %}
+{% block notifications %}
+{%- if notice is defined and notice %}
+{%- with message = notice, level = notice_level if notice_level is defined else "info" %}
+{% include "partials/notification.html" %}
+{%- endwith %}
+{%- endif %}
+{% endblock %}
+{% block content %}
+<a href="{{ urls.users }}" class="text-sm font-medium text-slate-300 hover:text-white">&larr; Back to users</a>
+<section aria-labelledby="details-heading" class="mt-4">
+  <h1 id="details-heading" class="text-2xl font-bold tracking-tight text-white">Edit user</h1>
+  <p class="mt-1 text-sm text-slate-300">
+    {{ "Active" if account.is_active else "Deactivated" }}. Deactivate or delete the account from the user list.
+  </p>
+  {#- The page already shows the notice above; the partials would repeat it out of band. #}
+  {% with notice = none %}{% include "admin/_details_form.html" %}{% endwith %}
+</section>
+<section aria-labelledby="reset-heading" class="mt-8">
+  <h2 id="reset-heading" class="text-lg font-semibold text-white">Reset password</h2>
+  {% with notice = none, errors = password_errors if password_errors is defined else {} %}
+  {% include "admin/_password_form.html" %}
+  {% endwith %}
+</section>
+{% endblock %}

@@ -1,0 +1,8 @@
+{#
+  Refreshes the volumes while the Background_Worker has a queued or running download of this manga.
+  Replaced by every parts refresh, so each response decides whether polling continues.
+  Context: `parts_url`, `polling`, `refresh_seconds`, optional `oob`.
+#}
+<div id="manga-download-poll" hidden
+     {%- if polling %} hx-get="{{ parts_url }}?volumes_only=true" hx-trigger="every {{ refresh_seconds }}s" hx-swap="none"{% endif %}
+     {%- if oob is defined and oob %} hx-swap-oob="true"{% endif %}></div>

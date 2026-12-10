@@ -1,0 +1,43 @@
+{#
+  Confirmation before a manga is deleted.
+  Context: `manga` (MangaView), `detail_url`, optional `delete_files`, `embedded`, `error`, `notice`,
+  `notice_level`, `csrf_token`. Globals: `constants` is the app.constants module.
+#}
+{%- set action = constants.MANAGE_DELETE_MANGA.format(manga_id=manga.id) -%}
+{%- set panel_id = "manage-delete-manga-" ~ manga.id -%}
+<section id="{{ panel_id }}" data-manage-panel x-data
+         role="alertdialog" aria-labelledby="{{ panel_id }}-heading" aria-describedby="{{ panel_id }}-body"
+         class="rounded-md border border-slate-700 bg-slate-900 p-4 text-slate-100 shadow-lg">
+  <h2 id="{{ panel_id }}-heading" class="break-words text-lg font-semibold text-white">Delete {{ manga.title }}?</h2>
+  <p id="{{ panel_id }}-body" class="mt-2 text-sm text-slate-300">
+    <span class="break-words font-medium text-slate-100">{{ manga.title }}</span> will be removed from the Library
+    and its queued downloads cancelled. This cannot be undone.
+  </p>
+  {% include "library_manage/_error.html" %}
+  <form method="post" action="{{ action }}"
+        hx-post="{{ action }}" hx-target="#{{ panel_id }}" hx-swap="outerHTML" hx-disabled-elt="find button"
+        class="mt-4 flex flex-col gap-4">
+    {% include "library_manage/_csrf.html" %}
+    <input type="hidden" name="confirm" value="yes">
+    <div class="flex items-start gap-2">
+      <input id="{{ panel_id }}-files" type="checkbox" name="delete_files" value="yes"
+             {%- if delete_files is defined and delete_files %} checked{% endif %}
+             aria-describedby="{{ panel_id }}-files-help"
+             class="mt-1 h-4 w-4 rounded border-slate-600 bg-slate-950">
+      <div>
+        <label for="{{ panel_id }}-files" class="text-sm font-medium text-slate-100">Also delete files</label>
+        <p id="{{ panel_id }}-files-help" class="text-xs text-slate-400">
+          Deletes the manga's folder and every file in it. Leave unticked to keep the files on disk.
+        </p>
+      </div>
+    </div>
+    <div class="flex flex-wrap items-center gap-2">
+      <button type="submit"
+              class="rounded-md border border-red-700 bg-red-800 px-3 py-2 text-sm font-medium text-white hover:bg-red-700">
+        Delete {{ manga.title | truncate(60) }}
+      </button>
+      {% include "library_manage/_cancel.html" %}
+    </div>
+  </form>
+</section>
+{% include "library_manage/_notice.html" %}

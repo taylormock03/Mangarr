@@ -1,0 +1,21 @@
+{#
+  Chapter_Records of one volume, loaded when the volume is expanded.
+  Context: `chapters` (in reading order), `volume`.
+#}
+{% if chapters %}
+<ol class="flex flex-col gap-1 text-sm" aria-label="Chapters">
+  {% for chapter in chapters %}
+  <li class="flex flex-wrap justify-between gap-x-3">
+    <span class="min-w-0 break-words text-slate-100">
+      {%- if chapter.chapter_number %}Chapter {{ chapter.chapter_number }}{% else %}Oneshot{% endif -%}
+      {%- if chapter.title %}: {{ chapter.title }}{% endif -%}
+    </span>
+    {% if chapter.publish_date %}
+    <time class="text-slate-400" datetime="{{ chapter.publish_date.date().isoformat() }}">{{ chapter.publish_date.strftime("%Y-%m-%d") }}</time>
+    {% endif %}
+  </li>
+  {% endfor %}
+</ol>
+{% else %}
+<p class="text-sm text-slate-300">No chapters are listed for this volume.</p>
+{% endif %}

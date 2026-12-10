@@ -1,0 +1,16 @@
+{#
+  Out-of-band replacements for the parts of the manga page that its actions change.
+  Context: the detail page context, plus `volumes_only`.
+  Globals: `constants` is the app.constants module.
+#}
+{%- set oob = true -%}
+{%- set enqueue_url = constants.DOWNLOAD_ENQUEUE.format(manga_id=manga.id) -%}
+{%- if not volumes_only %}
+{% include "manga/_overview.html" %}
+{% include "manga/_manage_forms.html" %}
+{%- endif %}
+{%- for volume in volumes %}
+{% include "manga/_volume_facts.html" %}
+{% include "manga/_volume_actions.html" %}
+{%- endfor %}
+{% include "manga/_download_poll.html" %}

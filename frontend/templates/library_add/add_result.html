@@ -1,0 +1,22 @@
+{#
+  The single-add result, appended to #notifications.
+  Context: `message`, `level` ("success", "info" or "error"), optional `detail_url` and `link_label`.
+  Same look as partials/notification.html, which has no room for a link.
+#}
+{%- set styles = {
+  "success": "border-emerald-700 bg-emerald-950 text-emerald-100",
+  "error": "border-red-700 bg-red-950 text-red-100",
+  "info": "border-slate-700 bg-slate-900 text-slate-100",
+} -%}
+{%- set level = level if level in styles else "info" -%}
+<div class="notification-enter pointer-events-auto flex items-start justify-between gap-3 rounded-md border px-4 py-3 text-sm shadow-lg {{ styles[level] }}"
+     role="{{ 'alert' if level == 'error' else 'status' }}"
+     x-data="{ open: true }" x-show="open">
+  <p>
+    {{ message }}
+    {%- if detail_url %}
+    <a href="{{ detail_url }}" class="font-medium underline hover:text-white">{{ link_label }}</a>
+    {%- endif %}
+  </p>
+  <button type="button" class="shrink-0 opacity-70 hover:opacity-100" @click="open = false" aria-label="Dismiss">&times;</button>
+</div>

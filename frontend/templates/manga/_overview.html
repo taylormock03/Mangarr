@@ -1,0 +1,59 @@
+{#
+  Title, metadata and description of a manga, refreshed after an action on its page changes it.
+  Context: `manga`, `title`, `alternative_titles`, `authors`, `artists`, `tags`, `mangadex_url`,
+  `volume_total`, `chapter_total`, `preferred_language`, `format_labels`, `target_format`, optional `oob`.
+#}
+<div id="manga-overview" class="min-w-0 flex-1"{% if oob is defined and oob %} hx-swap-oob="true"{% endif %}>
+  <h1 id="manga-heading" class="break-words text-2xl font-bold tracking-tight text-white">{{ title }}</h1>
+  {% if alternative_titles %}
+  <ul class="mt-1 flex flex-wrap gap-x-3 gap-y-1 text-sm text-slate-400" aria-label="Alternative titles">
+    {% for language, alt in alternative_titles %}
+    <li class="break-words" lang="{{ language }}">{{ alt }}</li>
+    {% endfor %}
+  </ul>
+  {% endif %}
+  <dl class="mt-4 grid grid-cols-1 gap-x-6 gap-y-2 text-sm sm:grid-cols-2">
+    <div>
+      <dt class="font-medium text-slate-400">Status</dt>
+      <dd class="text-slate-100">{{ (manga.status or "unknown") | capitalize }}{% if not manga.monitored %} · Not monitored{% endif %}</dd>
+    </div>
+    <div>
+      <dt class="font-medium text-slate-400">Authors</dt>
+      <dd class="break-words text-slate-100">{{ authors | join(", ") if authors else "Unknown" }}</dd>
+    </div>
+    <div>
+      <dt class="font-medium text-slate-400">Artists</dt>
+      <dd class="break-words text-slate-100">{{ artists | join(", ") if artists else "Unknown" }}</dd>
+    </div>
+    <div>
+      <dt class="font-medium text-slate-400">Volumes and chapters</dt>
+      <dd class="text-slate-100">
+        {{ volume_total }} volume{{ "" if volume_total == 1 else "s" }},
+        {{ chapter_total }} chapter{{ "" if chapter_total == 1 else "s" }} in {{ preferred_language }}
+      </dd>
+    </div>
+    <div>
+      <dt class="font-medium text-slate-400">Format</dt>
+      <dd class="text-slate-100">
+        {{ format_labels.get(target_format, target_format | upper) }}{% if not manga.format_override %} (default){% endif %}
+      </dd>
+    </div>
+    {% if mangadex_url %}
+    <div>
+      <dt class="font-medium text-slate-400">MangaDex</dt>
+      <dd><a href="{{ mangadex_url }}" rel="noopener noreferrer" target="_blank"
+             class="text-brand-500 underline hover:text-white">Open on MangaDex</a></dd>
+    </div>
+    {% endif %}
+  </dl>
+  {% if tags %}
+  <ul class="mt-4 flex flex-wrap gap-2" aria-label="Tags">
+    {% for tag in tags %}
+    <li class="rounded-md border border-slate-700 bg-slate-900 px-2 py-1 text-xs text-slate-300">{{ tag }}</li>
+    {% endfor %}
+  </ul>
+  {% endif %}
+  {% if manga.description %}
+  <p class="mt-4 whitespace-pre-line break-words text-sm text-slate-300">{{ manga.description }}</p>
+  {% endif %}
+</div>

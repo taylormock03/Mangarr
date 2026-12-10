@@ -1,0 +1,37 @@
+{
+  "htmx": {
+    "package": "htmx.org",
+    "version": "2.0.11",
+    "license": "0BSD",
+    "source": "https://cdn.jsdelivr.net/npm/htmx.org@2.0.11/dist/htmx.min.js",
+    "files": {
+      "htmx/htmx.min.js": "d6fdc75f204e6bdefa99b69bf1e6d4ac69b8a364f77929f45c13476b4000f717"
+    }
+  },
+  "alpinejs": {
+    "package": "alpinejs",
+    "version": "3.17.6",
+    "license": "MIT",
+    "source": "https://cdn.jsdelivr.net/npm/alpinejs@3.17.6/dist/cdn.min.js",
+    "files": {
+      "alpinejs/alpine.min.js": "ec12bbfe1107631b4947819a300ba3a10d648ce440902b66e791f97c044c23fe"
+    }
+  },
+  "inter": {
+    "package": "@fontsource-variable/inter",
+    "version": "5.3.0",
+    "license": "OFL-1.1",
+    "source": "https://cdn.jsdelivr.net/npm/@fontsource-variable/inter@5.3.0/files/",
+    "files": {
+      "fonts/inter/inter-latin-wght-normal.woff2": "3100e775e8616cd2611beecfa23a4263d7037586789b43f035236a2e6fbd4c62",
+      "fonts/inter/inter-latin-ext-wght-normal.woff2": "34b9c504cab7a73e37b746343a449132e56cf7b5481af2cb81dc74dcff25c956"
+    }
+  },
+  "tailwindcss": {
+    "package": "tailwindcss",
+    "version": "3.4.19",
+    "license": "MIT",
+    "source": "https://github.com/tailwindlabs/tailwindcss/releases/download/v3.4.19/tailwindcss-linux-x64",
+    "note": "Build tool only; compiles frontend/static/css/tailwind.css and is not shipped."
+  }
+}

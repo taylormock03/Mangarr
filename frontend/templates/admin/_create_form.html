@@ -1,0 +1,28 @@
+{#
+  Context: `roles`, `urls`, optional `csrf_token`, optional `errors` and `values` (as typed).
+  Globals: `constants` is the app.constants module.
+#}
+{%- from "admin/_fields.html" import text_field, role_field -%}
+{%- set errors = errors if errors is defined and errors else {} -%}
+{%- set values = values if values is defined and values else {} -%}
+{#- Success swaps the user list and clears this form; a rejection leaves the typed values in place.
+    The password is never sent back. #}
+<form id="create-user-form" method="post" action="{{ urls.users }}"
+      hx-post="{{ urls.users }}" hx-target="#user-list" hx-swap="outerHTML" hx-disabled-elt="find button"
+      x-data @htmx:after-request="if ($event.detail.successful) $el.reset()"
+      class="mt-4 flex max-w-md flex-col gap-3 rounded-md border border-slate-800 bg-slate-900 p-3">
+  {%- if csrf_token is defined and csrf_token %}
+  <input type="hidden" name="{{ constants.CSRF_FORM_FIELD }}" value="{{ csrf_token }}">
+  {%- endif %}
+  {{ text_field("username", "Username", "text", values.get("username", ""), errors, "off", prefix="new-") }}
+  {{ text_field("email", "Email (optional)", "email", values.get("email", ""), errors, "off", required=false, prefix="new-") }}
+  {{ role_field(roles, values.get("role", "standard"), errors, prefix="new-") }}
+  {{ text_field("password", "Initial password", "password", none, errors, "new-password", prefix="new-") }}
+  <p class="text-sm text-slate-300">Usernames are 3 to 32 letters, digits, underscores, full stops or hyphens. Passwords need at least 8 characters.</p>
+  <div>
+    <button type="submit"
+            class="rounded-md bg-brand-600 px-4 py-2 text-sm font-medium text-white hover:bg-brand-500">
+      Create user
+    </button>
+  </div>
+</form>

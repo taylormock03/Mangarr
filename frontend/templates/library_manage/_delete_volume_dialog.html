@@ -1,0 +1,35 @@
+{#
+  Confirmation before the file of one volume is deleted.
+  Context: `volume` (VolumeView), `detail_url`, optional `embedded`, `error`, `notice`, `notice_level`,
+  `csrf_token`. Globals: `constants` is the app.constants module.
+#}
+{%- set action = constants.MANAGE_DELETE_VOLUME_FILE.format(volume_id=volume.id) -%}
+{%- set panel_id = "manage-delete-volume-" ~ volume.id -%}
+<section id="{{ panel_id }}" data-manage-panel x-data
+         role="alertdialog" aria-labelledby="{{ panel_id }}-heading" aria-describedby="{{ panel_id }}-body"
+         class="rounded-md border border-slate-700 bg-slate-900 p-4 text-slate-100 shadow-lg">
+  <h2 id="{{ panel_id }}-heading" class="break-words text-lg font-semibold text-white">
+    Delete the file of {{ volume.manga_title }} {{ volume.name }}?
+  </h2>
+  <div id="{{ panel_id }}-body" class="mt-2 text-sm text-slate-300">
+    {%- if volume.file_name %}
+    <p>The file <span class="break-all font-mono text-slate-100">{{ volume.file_name }}</span> will be deleted
+      from the Library folder and the volume marked missing. This cannot be undone.</p>
+    {%- else %}
+    <p>No file is linked to this volume. Confirming marks the volume missing.</p>
+    {%- endif %}
+  </div>
+  {% include "library_manage/_error.html" %}
+  <form method="post" action="{{ action }}"
+        hx-post="{{ action }}" hx-target="#{{ panel_id }}" hx-swap="outerHTML" hx-disabled-elt="find button"
+        class="mt-4 flex flex-wrap items-center gap-2">
+    {% include "library_manage/_csrf.html" %}
+    <input type="hidden" name="confirm" value="yes">
+    <button type="submit"
+            class="rounded-md border border-red-700 bg-red-800 px-3 py-2 text-sm font-medium text-white hover:bg-red-700">
+      Delete {{ volume.name }} file
+    </button>
+    {% include "library_manage/_cancel.html" %}
+  </form>
+</section>
+{% include "library_manage/_notice.html" %}

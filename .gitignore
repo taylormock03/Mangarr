@@ -1,3 +1,13 @@
+# Internal design Docs
+design_docs/
+
+# Temporary files
+*.tmp
+tmp/
+
+# Permanent userfiles
+user-files/*
+
 # Byte-compiled / optimized / DLL files
 __pycache__/
 *.py[codz]
@@ -158,6 +168,9 @@ venv/
 ENV/
 env.bak/
 venv.bak/
+.kiro/
+.vscode/
+.agents
 
 # Spyder project settings
 .spyderproject

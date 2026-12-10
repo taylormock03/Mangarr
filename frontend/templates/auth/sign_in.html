@@ -1,0 +1,26 @@
+{#
+  Context: `username` (redisplayed after a failed attempt), optional `error`, optional `csrf_token`.
+#}
+{% extends "base.html" %}
+{% import "auth/_fields.html" as fields with context %}
+{% block title %}Sign in · Mangarr{% endblock %}
+{% block content %}
+<section class="mx-auto max-w-md py-8" aria-labelledby="sign-in-heading">
+  <h1 id="sign-in-heading" class="text-2xl font-bold tracking-tight text-white">Sign in to Mangarr</h1>
+  {%- if error is defined and error %}
+  <p class="mt-4 rounded-md border border-red-700 bg-red-950 px-4 py-3 text-sm text-red-100" role="alert">{{ error }}</p>
+  {%- endif %}
+  <form method="post" action="{{ request.url.path }}"
+        class="mt-6 flex flex-col gap-3 rounded-md border border-slate-800 bg-slate-900 p-4">
+    {{ fields.csrf_field(csrf_token if csrf_token is defined else None) }}
+    {{ fields.field("username", "Username", "text", "username", {}, username if username is defined else "") }}
+    {{ fields.field("password", "Password", "password", "current-password", {}) }}
+    <div>
+      <button type="submit"
+              class="rounded-md bg-brand-600 px-4 py-2 text-sm font-medium text-white hover:bg-brand-500">
+        Sign in
+      </button>
+    </div>
+  </form>
+</section>
+{% endblock %}

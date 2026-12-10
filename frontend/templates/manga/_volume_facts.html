@@ -1,0 +1,17 @@
+{#
+  Chapter count, dates, file state and format of one volume, refreshed when its file or download changes.
+  Context: `volume`, `file_state_labels`, `format_labels`, optional `oob`.
+#}
+<span id="volume-{{ volume.id }}-facts" class="flex flex-wrap gap-x-3 text-sm text-slate-300"{% if oob is defined and oob %} hx-swap-oob="true"{% endif %}>
+  <span>{{ volume.chapter_count }} chapter{{ "" if volume.chapter_count == 1 else "s" }}</span>
+  {% if volume.earliest_chapter_at %}
+  <span>
+    <time datetime="{{ volume.earliest_chapter_at.date().isoformat() }}">{{ volume.earliest_chapter_at.strftime("%Y-%m-%d") }}</time>
+    {%- if volume.latest_chapter_at and volume.latest_chapter_at.date() != volume.earliest_chapter_at.date() %}
+    to <time datetime="{{ volume.latest_chapter_at.date().isoformat() }}">{{ volume.latest_chapter_at.strftime("%Y-%m-%d") }}</time>
+    {%- endif %}
+  </span>
+  {% endif %}
+  <span>{{ file_state_labels.get(volume.file_state, volume.file_state) }}</span>
+  {% if volume.file_format %}<span>{{ format_labels.get(volume.file_format, volume.file_format | upper) }}</span>{% endif %}
+</span>

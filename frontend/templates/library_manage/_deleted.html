@@ -1,0 +1,10 @@
+{#
+  Replaces a delete dialog after the deletion succeeded.
+  Context: `heading`, `back_url`, `back_label`, optional `notice`, `notice_level`.
+#}
+<section data-manage-panel role="status"
+         class="rounded-md border border-slate-700 bg-slate-900 p-4 text-slate-100 shadow-lg">
+  <h2 class="break-words text-lg font-semibold text-white">{{ heading }}</h2>
+  <a href="{{ back_url }}" class="mt-3 inline-block text-sm font-medium text-slate-200 underline hover:text-white">{{ back_label }}</a>
+</section>
+{% include "library_manage/_notice.html" %}

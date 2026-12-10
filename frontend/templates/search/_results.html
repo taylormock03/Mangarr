@@ -1,0 +1,47 @@
+{#
+  Context: optional `error`; otherwise optional `results` (SearchResults) with `items` (ResultView list),
+  `query` (SearchQuery), `page_count`, `search_url` and `results_url`. Renders nothing before a search.
+#}
+{% if error is defined and error %}
+<div class="rounded-md border border-red-700 bg-red-950 px-4 py-3 text-sm text-red-100" role="alert">
+  <p>{{ error }}</p>
+</div>
+{% elif results is defined and results %}
+<div class="flex flex-wrap items-center justify-between gap-3">
+  <h2 class="text-lg font-semibold text-white">Results</h2>
+  {% if results.total %}
+  <p class="text-sm text-slate-300">{{ results.total }} manga found</p>
+  {% endif %}
+</div>
+{% if results.message %}
+<p class="mt-3 rounded-md border border-slate-700 bg-slate-900 px-4 py-3 text-sm text-slate-100" role="status">{{ results.message }}</p>
+{% endif %}
+{% if items %}
+<ul class="mt-4 flex flex-col gap-3" role="list" x-data>
+  {% for item in items %}
+  {% include "search/_result.html" %}
+  {% endfor %}
+</ul>
+{% elif not results.message %}
+<p class="mt-3 text-sm text-slate-300">No manga matched your search.</p>
+{% endif %}
+{% if results.has_previous or results.has_next %}
+<nav class="mt-6 flex flex-wrap items-center justify-between gap-3" aria-label="Search result pages">
+  {% if results.has_previous %}
+  <a href="{{ query.url(search_url, results.page - 1) }}" rel="prev"
+     hx-get="{{ query.url(results_url, results.page - 1) }}" hx-target="#search-results" hx-swap="innerHTML show:#search-results:top"
+     class="rounded-md border border-slate-700 px-4 py-2 text-sm font-medium text-slate-300 hover:bg-slate-800 hover:text-white">Previous</a>
+  {% else %}
+  <span></span>
+  {% endif %}
+  <p class="text-sm text-slate-300">Page {{ results.page }} of {{ page_count }}</p>
+  {% if results.has_next %}
+  <a href="{{ query.url(search_url, results.page + 1) }}" rel="next"
+     hx-get="{{ query.url(results_url, results.page + 1) }}" hx-target="#search-results" hx-swap="innerHTML show:#search-results:top"
+     class="rounded-md border border-slate-700 px-4 py-2 text-sm font-medium text-slate-300 hover:bg-slate-800 hover:text-white">Next</a>
+  {% else %}
+  <span></span>
+  {% endif %}
+</nav>
+{% endif %}
+{% endif %}

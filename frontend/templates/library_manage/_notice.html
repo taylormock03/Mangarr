@@ -1,0 +1,6 @@
+{#- Out-of-band notification for an htmx response. Context: optional `notice`, `notice_level`. #}
+{%- if notice is defined and notice %}
+{%- with message = notice, level = notice_level if notice_level is defined else "info", oob = true %}
+{% include "partials/notification.html" %}
+{%- endwith %}
+{%- endif %}

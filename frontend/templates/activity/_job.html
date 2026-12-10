@@ -1,0 +1,67 @@
+{#
+  Context: `job` (a row dict from app.routers.activity), optional `csrf_token`.
+  Globals: `constants` is the app.constants module.
+#}
+{%- set state_labels = {
+  "queued": "Queued",
+  "downloading": "Downloading",
+  "converting": "Converting",
+  "completed": "Completed",
+  "failed": "Failed",
+  "cancelled": "Cancelled",
+} -%}
+{%- set state_styles = {
+  "queued": "border-slate-600 text-slate-200",
+  "downloading": "border-sky-700 text-sky-200",
+  "converting": "border-sky-700 text-sky-200",
+  "completed": "border-emerald-700 text-emerald-200",
+  "failed": "border-red-700 text-red-200",
+  "cancelled": "border-slate-700 text-slate-400",
+} -%}
+{%- set scope_labels = {
+  "one": "Volume",
+  "missing": "Missing volumes",
+  "all": "All volumes",
+  "convert": "Conversion",
+} -%}
+{%- macro action_form(action, label, job_id) -%}
+{#- The plain form action keeps the button usable without JavaScript. #}
+<form method="post" action="{{ action }}" hx-post="{{ action }}" hx-swap="none" hx-disabled-elt="find button">
+  {%- if csrf_token is defined and csrf_token %}
+  <input type="hidden" name="{{ constants.CSRF_FORM_FIELD }}" value="{{ csrf_token }}">
+  {%- endif %}
+  <button type="submit" aria-label="{{ label }} download {{ job_id }}"
+          class="rounded-md border border-slate-700 bg-slate-900 px-3 py-1 text-sm font-medium text-slate-100 hover:bg-slate-800 hover:text-white">
+    {{ label }}
+  </button>
+</form>
+{%- endmacro -%}
+<li id="download-job-{{ job.id }}" class="flex flex-col gap-2 px-4 py-3">
+  <div class="flex flex-wrap items-start justify-between gap-2">
+    <div class="min-w-0">
+      <a href="{{ constants.MANGA_DETAIL.format(manga_id=job.manga_id) }}"
+         class="break-words font-medium text-white hover:underline">{{ job.manga_title }}</a>
+      <p class="text-sm text-slate-400">
+        {{ scope_labels.get(job.scope, job.scope) }}
+        {%- if job.volume_labels %}: {{ job.volume_labels | join(", ") }}{% endif %}
+        · Queued <time datetime="{{ job.created_at.strftime('%Y-%m-%dT%H:%M:%SZ') }}">{{ job.created_at.strftime('%Y-%m-%d %H:%M') }} UTC</time>
+      </p>
+    </div>
+    <div class="flex flex-wrap items-center gap-2">
+      <span class="rounded-md border px-2 py-1 text-sm {{ state_styles.get(job.state, 'border-slate-700 text-slate-200') }}">
+        {{- state_labels.get(job.state, job.state) -}}
+        {%- if job.cancel_requested and job.state in ("downloading", "converting") %} (stopping){% endif -%}
+      </span>
+      {%- if job.can_cancel %}
+      {{ action_form(constants.DOWNLOAD_CANCEL.format(job_id=job.id), "Cancel", job.id) }}
+      {%- endif %}
+      {%- if job.can_retry %}
+      {{ action_form(constants.DOWNLOAD_RETRY.format(job_id=job.id), "Retry", job.id) }}
+      {%- endif %}
+    </div>
+  </div>
+  {%- if job.error_message %}
+  {#- Downloader output spans several lines. #}
+  <pre class="max-h-60 overflow-auto whitespace-pre-wrap break-words rounded-md border border-red-900 bg-slate-950 p-2 text-sm text-red-200">{{ job.error_message }}</pre>
+  {%- endif %}
+</li>

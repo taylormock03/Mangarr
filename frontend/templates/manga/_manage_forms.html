@@ -1,0 +1,47 @@
+{#
+  Inline Custom_Title and Format_Override forms, refreshed so they show the saved values.
+  Context: `manga`, `format_labels`, `format_choices`, `default_format`, `custom_title_max`, `csrf_token`,
+  optional `oob`. Globals: `constants` is the app.constants module.
+#}
+<div id="manga-manage-forms" class="mt-4 grid grid-cols-1 gap-4 md:grid-cols-2"{% if oob is defined and oob %} hx-swap-oob="true"{% endif %}>
+  {%- set title_url = constants.MANAGE_CUSTOM_TITLE.format(manga_id=manga.id) %}
+  <form method="post" action="{{ title_url }}" hx-post="{{ title_url }}" hx-target="#manga-manage-panel"
+        hx-swap="innerHTML" hx-disabled-elt="find button" class="flex min-w-0 flex-col gap-2">
+    {% include "library_manage/_csrf.html" %}
+    <label for="custom-title-{{ manga.id }}" class="text-sm font-medium text-slate-300">Custom title</label>
+    <input id="custom-title-{{ manga.id }}" type="text" name="custom_title" value="{{ manga.custom_title or '' }}"
+           required maxlength="{{ custom_title_max }}"
+           class="w-full min-w-0 rounded-md border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-slate-100">
+    <div class="flex flex-wrap gap-2">
+      <button type="submit" name="action" value="save"
+              class="rounded-md border border-slate-600 bg-slate-800 px-3 py-2 text-sm font-medium text-white hover:bg-slate-700">
+        Save title
+      </button>
+      {% if manga.custom_title %}
+      <button type="submit" name="action" value="clear" formnovalidate
+              class="rounded-md border border-slate-700 bg-slate-900 px-3 py-2 text-sm font-medium text-slate-100 hover:bg-slate-800 hover:text-white">
+        Use the MangaDex title
+      </button>
+      {% endif %}
+    </div>
+  </form>
+  {%- set format_url = constants.MANAGE_FORMAT_OVERRIDE.format(manga_id=manga.id) %}
+  <form method="post" action="{{ format_url }}" hx-post="{{ format_url }}" hx-target="#manga-manage-panel"
+        hx-swap="innerHTML" hx-disabled-elt="find button" class="flex min-w-0 flex-col gap-2">
+    {% include "library_manage/_csrf.html" %}
+    <label for="format-override-{{ manga.id }}" class="text-sm font-medium text-slate-300">Ebook format</label>
+    <select id="format-override-{{ manga.id }}" name="format_override"
+            class="rounded-md border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-slate-100">
+      <option value=""{% if not manga.format_override %} selected{% endif %}>Default format ({{ format_labels.get(default_format, default_format | upper) }})</option>
+      {% for value in format_choices %}
+      <option value="{{ value }}"{% if manga.format_override == value %} selected{% endif %}>{{ format_labels[value] }}</option>
+      {% endfor %}
+    </select>
+    <div>
+      <button type="submit"
+              class="rounded-md border border-slate-600 bg-slate-800 px-3 py-2 text-sm font-medium text-white hover:bg-slate-700">
+        Save format
+      </button>
+    </div>
+  </form>
+</div>

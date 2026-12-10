@@ -1,0 +1,17 @@
+{#
+  Context: optional `status_code`, `title` and `message`. Never pass exception details here.
+#}
+{% extends "base.html" %}
+{%- set status_code = status_code if status_code is defined and status_code else 500 -%}
+{%- set heading = title if title is defined and title else "Something went wrong" -%}
+{% block title %}{{ heading }} · Mangarr{% endblock %}
+{% block content %}
+<section class="mx-auto max-w-xl py-12 text-center">
+  <p class="text-sm font-semibold text-brand-400">Error {{ status_code }}</p>
+  <h1 class="mt-2 text-2xl font-bold tracking-tight text-white sm:text-3xl">{{ heading }}</h1>
+  <p class="mt-4 text-slate-300">
+    {{ message if message is defined and message else "Mangarr could not complete the request. Please try again." }}
+  </p>
+  <a href="/" class="mt-8 inline-block rounded-md bg-brand-600 px-4 py-2 text-sm font-medium text-white hover:bg-brand-500">Back to the Library</a>
+</section>
+{% endblock %}

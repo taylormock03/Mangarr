@@ -1,0 +1,52 @@
+{#
+  The bulk-add status view; polls itself and is replaced by each response until no item is active.
+  Context: `status` (BulkAddStatus), `status_url`, `poll_seconds`, optional `notice`
+  (sent as an out-of-band notification right after submitting).
+#}
+{%- set labels = {
+  "pending": "Pending",
+  "running": "Adding",
+  "added": "Added",
+  "already_in_library": "Already in the Library",
+  "failed": "Failed",
+} -%}
+{%- set badges = {
+  "pending": "border-slate-700 bg-slate-900 text-slate-300",
+  "running": "border-slate-600 bg-slate-800 text-slate-100",
+  "added": "border-emerald-700 bg-emerald-950 text-emerald-100",
+  "already_in_library": "border-slate-700 bg-slate-900 text-slate-100",
+  "failed": "border-red-700 bg-red-950 text-red-100",
+} -%}
+<section id="bulk-add-status" aria-labelledby="bulk-add-heading"
+         {%- if status.active %} hx-get="{{ status_url }}" hx-trigger="every {{ poll_seconds }}s" hx-swap="outerHTML"{% endif %}>
+  <div class="flex flex-wrap items-center justify-between gap-3">
+    <h1 id="bulk-add-heading" class="text-2xl font-bold tracking-tight text-white">Bulk add</h1>
+    <p class="text-sm text-slate-300" aria-live="polite">
+      {%- if status.active %}Still adding. This view refreshes every {{ poll_seconds }} seconds.
+      {%- else %}Finished.{% endif -%}
+    </p>
+  </div>
+  <ul class="mt-4 divide-y divide-slate-800 rounded-md border border-slate-800 bg-slate-900">
+    {% for item in status.items %}
+    <li class="flex flex-wrap items-start justify-between gap-2 px-4 py-3">
+      <div class="min-w-0">
+        {%- if item.manga_id is not none %}
+        <a href="{{ constants.MANGA_DETAIL.format(manga_id=item.manga_id) }}"
+           class="break-words font-medium text-white hover:underline">{{ item.title or item.mangadex_id }}</a>
+        {%- else %}
+        <p class="break-all font-mono text-sm text-slate-100">{{ item.mangadex_id }}</p>
+        {%- endif %}
+        {%- if item.message %}
+        <p class="mt-1 text-sm {{ 'text-red-300' if item.state == 'failed' else 'text-slate-300' }}">{{ item.message }}</p>
+        {%- endif %}
+      </div>
+      <span class="shrink-0 rounded-md border px-2 py-1 text-xs font-medium {{ badges[item.state] }}">{{ labels[item.state] }}</span>
+    </li>
+    {% endfor %}
+  </ul>
+</section>
+{%- if notice is defined and notice %}
+{%- with message = notice, level = "success", oob = true %}
+{% include "partials/notification.html" %}
+{%- endwith %}
+{%- endif %}

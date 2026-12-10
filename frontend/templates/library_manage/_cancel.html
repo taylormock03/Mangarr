@@ -1,0 +1,7 @@
+{#-
+  Context: `detail_url`, optional `embedded` (true for an htmx response).
+  Inside a page the dialog was loaded into, cancelling only removes the dialog; the link is the fallback.
+#}
+<a href="{{ detail_url }}"
+   {%- if embedded is defined and embedded %} @click.prevent="$el.closest('[data-manage-panel]').remove()"{% endif %}
+   class="rounded-md border border-slate-700 bg-slate-900 px-3 py-2 text-sm font-medium text-slate-100 hover:bg-slate-800 hover:text-white">Cancel</a>

@@ -1,0 +1,44 @@
+{#
+  Context: `item` (ResultView), `csrf_token`. Must sit inside an Alpine component for the selection checkbox.
+#}
+<li class="flex min-w-0 gap-3 rounded-md border border-slate-800 bg-slate-900 p-3 sm:gap-4">
+  {% if not item.library_url %}
+  <div class="pt-1">
+    {#- Ids and titles travel in data attributes so MangaDex text never lands inside a JavaScript expression. #}
+    <input type="checkbox" id="select-{{ item.mangadex_id }}"
+           data-manga-id="{{ item.mangadex_id }}" data-title="{{ item.title }}"
+           :checked="$store.selection.has($el.dataset.mangaId)"
+           @change="$store.selection.set($el.dataset.mangaId, $el.dataset.title, $el.checked)">
+    <label for="select-{{ item.mangadex_id }}" class="sr-only">Select {{ item.title }} for a bulk add</label>
+  </div>
+  {% endif %}
+  <div class="w-24 shrink-0 sm:w-28">
+    <img src="{{ item.cover_url }}" alt="" loading="lazy" decoding="async" class="cover rounded-md">
+  </div>
+  <div class="flex min-w-0 flex-1 flex-col gap-1">
+    <h3 class="text-base font-semibold text-white">{{ item.title }}</h3>
+    {% if item.authors %}
+    <p class="text-sm text-slate-300">{{ item.authors }}</p>
+    {% endif %}
+    <p class="text-sm text-slate-300">
+      {{ (item.status or "unknown status") | capitalize }}{% if item.year %} · {{ item.year }}{% endif %}
+    </p>
+    {% if item.description %}
+    <p class="text-sm text-slate-300">{{ item.description }}</p>
+    {% endif %}
+    <div class="mt-2 flex flex-wrap items-center gap-2">
+      {% if item.library_url %}
+      <a href="{{ item.library_url }}"
+         class="rounded-md border border-emerald-700 px-3 py-1 text-sm font-medium text-emerald-100 hover:bg-slate-800">In library</a>
+      {% else %}
+      <form method="post" action="{{ constants.LIBRARY_ADD }}"
+            hx-post="{{ constants.LIBRARY_ADD }}" hx-target="#notifications" hx-swap="beforeend"
+            hx-disabled-elt="find button">
+        <input type="hidden" name="{{ constants.CSRF_FORM_FIELD }}" value="{{ csrf_token or '' }}">
+        <input type="hidden" name="ref" value="{{ item.mangadex_id }}">
+        <button type="submit" class="rounded-md bg-brand-600 px-3 py-1 text-sm font-medium text-white hover:bg-brand-500">Add</button>
+      </form>
+      {% endif %}
+    </div>
+  </div>
+</li>

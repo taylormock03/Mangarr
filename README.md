@@ -21,7 +21,13 @@ The two processes share only the SQLite database. If the worker is offline, the 
 
 ## Running with Docker
 
-Build the image:
+Every push to `main` is tested, then published as a GitHub release and as an amd64 image on GitHub Container Registry:
+
+```sh
+docker pull ghcr.io/taylormock03/mangarr:latest
+```
+
+Or build the image yourself:
 
 ```sh
 docker build -t mangarr .

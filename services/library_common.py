@@ -10,11 +10,12 @@ from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Iterable
+from urllib.parse import urlsplit
 
 from app.validators import safe_name
 from config.paths import PathLike, safe_join
 from services.errors import MangaDexError
-from services.interfaces import MangaDexClientProtocol
+from services.interfaces import ChapterMeta, MangaDexClientProtocol
 
 logger = logging.getLogger(__name__)
 
@@ -129,6 +130,30 @@ def group_chapters(chapters: Iterable[Any]) -> list[VolumeData]:
     # Label as tie-breaker keeps "1" and "01" in a stable order.
     volumes.sort(key=lambda v: (v.sort_key, v.volume_label))
     return volumes
+
+
+def is_web_link(url: Any) -> bool:
+    # Only http(s) links with a host are shown, so a bad stored value cannot become a javascript: link.
+    if not isinstance(url, str):
+        return False
+    parts = urlsplit(url.strip())
+    return parts.scheme in ("http", "https") and bool(parts.netloc)
+
+
+def external_chapters_url(chapters: Iterable[ChapterMeta]) -> str | None:
+    """Link of the earliest external chapter, where a reader would start on the publisher's site."""
+    linked = [chapter for chapter in chapters if is_web_link(chapter.external_url)]
+    if not linked:
+        return None
+    first = min(
+        linked,
+        key=lambda c: (
+            volume_sort_key(_text(c.volume_label) or UNKNOWN_VOLUME_LABEL),
+            volume_sort_key(_text(c.chapter_number) or UNKNOWN_VOLUME_LABEL),
+            c.publish_date or datetime.max,
+        ),
+    )
+    return first.external_url.strip()
 
 
 def target_format(manga: Any, settings: Any) -> str:

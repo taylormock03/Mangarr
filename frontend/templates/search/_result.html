@@ -1,5 +1,6 @@
 {#
   Context: `item` (ResultView), `csrf_token`. Must sit inside an Alpine component for the selection checkbox.
+  The hosted-chapters marker is shown at once when the result already tells, and loaded otherwise.
 #}
 <li class="flex min-w-0 gap-3 rounded-md border border-slate-800 bg-slate-900 p-3 sm:gap-4">
   {% if not item.library_url %}
@@ -23,6 +24,11 @@
     <p class="text-sm text-slate-300">
       {{ (item.status or "unknown status") | capitalize }}{% if item.year %} · {{ item.year }}{% endif %}
     </p>
+    {% if item.no_hosted_chapters %}
+    {% with no_hosted_chapters = true, language = item.language %}{% include "search/_hosted_marker.html" %}{% endwith %}
+    {% elif item.hosted_check_url %}
+    <p hx-get="{{ item.hosted_check_url }}" hx-trigger="load" hx-swap="outerHTML"></p>
+    {% endif %}
     {% if item.description %}
     <p class="text-sm text-slate-300">{{ item.description }}</p>
     {% endif %}

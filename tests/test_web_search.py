@@ -11,7 +11,7 @@ import pytest
 
 from app import MANGADEX_UNAVAILABLE_MESSAGE, STATIC_DIR, create_app
 from app.constants import CSRF_HEADER_NAME, LIBRARY_ADD, LIBRARY_BULK_ADD, MANGA_DETAIL, SEARCH, SESSION_COOKIE_NAME
-from app.routers.search import PLACEHOLDER_COVER_URL, SEARCH_COVER, SEARCH_RESULTS
+from app.routers.search import PLACEHOLDER_COVER_URL, SEARCH_COVER, SEARCH_HOSTED, SEARCH_RESULTS
 from models.models import Manga, UserMangaSearch
 from services import worker_requests
 from services.cover_cache import CoverCache
@@ -22,7 +22,7 @@ from services.errors import (
     MangaDexTimeoutError,
     MangaDexUnavailableError,
 )
-from services.interfaces import AppServices, MangaMeta, Tag
+from services.interfaces import AppServices, ChapterMeta, MangaMeta, Tag
 from services.mangadex_client import MangaDexClient
 from tests.fakes import (
     FakeClock,
@@ -274,7 +274,15 @@ def test_page_links_point_at_the_full_page_and_load_the_partial(client, mangadex
     assert elements(second.text, "a", rel="prev")[0]["href"] == f"{SEARCH}?q=blue"
 
 
-@pytest.mark.parametrize("path", [SEARCH, SEARCH_RESULTS, SEARCH_COVER.format(manga_id=SKY_ID, file_name="sky.jpg")])
+@pytest.mark.parametrize(
+    "path",
+    [
+        SEARCH,
+        SEARCH_RESULTS,
+        SEARCH_COVER.format(manga_id=SKY_ID, file_name="sky.jpg"),
+        SEARCH_HOSTED.format(manga_id=SKY_ID),
+    ],
+)
 def test_signed_out_requests_never_reach_the_search(web_client, mangadex, path):
     web_client()  # an account exists, so the gate sends visitors to sign-in rather than setup
     anonymous = web_client(None)
@@ -285,6 +293,7 @@ def test_signed_out_requests_never_reach_the_search(web_client, mangadex, path):
     assert page.status_code == 303 and page.headers["location"] == "/sign-in"
     assert partial.status_code == 401 and partial.headers["HX-Redirect"] == "/sign-in"
     assert mangadex.calls_to("search_title") == []
+    assert mangadex.calls_to("count_hosted_chapters") == []
 
 
 # --- invalid queries -------------------------------------------------------------------------------------
@@ -662,3 +671,90 @@ def test_live_cover_rejects_unsafe_names_with_the_placeholder_and_no_request(liv
 
     assert response.status_code == 200 and response.content == PLACEHOLDER_SVG
     assert [request for request in live.mock.requests if "/covers/" in request.url.path] == []
+
+
+# --- hosted chapters marker ------------------------------------------------------------------------------
+
+NO_HOSTED_MARKER = "No downloadable chapters in en"
+
+
+def _hosted_url(manga_id):
+    return SEARCH_HOSTED.format(manga_id=manga_id)
+
+
+def _chapter(chapter_id, external_url=None):
+    return ChapterMeta(
+        id=chapter_id,
+        chapter_number="1",
+        volume_label="1",
+        title=None,
+        language="en",
+        publish_date=None,
+        external_url=external_url,
+    )
+
+
+def test_a_result_with_no_hosted_chapters_in_the_preferred_language_is_marked(client, mangadex):
+    mangadex.add_manga(
+        MangaMeta(
+            id="55555555-5555-4555-8555-555555555555",
+            title="Blue Diaries",
+            titles={"en": "Blue Diaries"},
+            original_language="ja",
+            description="",
+            status="ongoing",
+            year=None,
+            available_languages=("ja",),
+        )
+    )
+
+    html = client.get(SEARCH_RESULTS, params={"q": "blue diaries"}, headers=HTMX).text
+
+    assert NO_HOSTED_MARKER in html
+    assert elements(html, "p", hx_get=_hosted_url("55555555-5555-4555-8555-555555555555")) == []
+    assert mangadex.calls_to("count_hosted_chapters") == []
+
+
+def test_other_results_load_the_marker_after_the_page(client, mangadex):
+    html = client.get(SEARCH_RESULTS, params={"q": "sky"}, headers=HTMX).text
+
+    (placeholder,) = elements(html, "p", hx_get=_hosted_url(SKY_ID))
+    assert placeholder["hx-trigger"] == "load"
+    assert NO_HOSTED_MARKER not in html
+    assert mangadex.calls_to("count_hosted_chapters") == []
+
+
+def test_the_marker_shows_for_a_manga_whose_chapters_are_all_external(client, mangadex):
+    mangadex.chapters[SKY_ID] = [_chapter("ext-1", "https://publisher.example/1")]
+
+    response = client.get(_hosted_url(SKY_ID), headers=HTMX)
+
+    assert response.status_code == 200
+    assert NO_HOSTED_MARKER in response.text
+    assert mangadex.calls_to("count_hosted_chapters") == [{"manga_id": SKY_ID, "language": "en"}]
+
+
+def test_the_marker_is_empty_when_chapters_are_hosted(client, mangadex):
+    mangadex.chapters[SKY_ID] = [_chapter("hosted-1"), _chapter("ext-1", "https://publisher.example/1")]
+
+    response = client.get(_hosted_url(SKY_ID), headers=HTMX)
+
+    assert response.status_code == 200
+    assert response.text.strip() == ""
+
+
+def test_the_marker_is_empty_when_mangadex_fails(client, mangadex):
+    mangadex.fail("count_hosted_chapters", MangaDexUnavailableError("down"))
+
+    response = client.get(_hosted_url(SKY_ID), headers=HTMX)
+
+    assert response.status_code == 200
+    assert response.text.strip() == ""
+
+
+@pytest.mark.parametrize("manga_id", ["not-a-uuid", "..%2F..%2Fmanga"])
+def test_the_marker_rejects_an_id_that_is_not_a_uuid(client, mangadex, manga_id):
+    response = client.get(_hosted_url(manga_id), headers=HTMX)
+
+    assert response.status_code == 404
+    assert mangadex.calls_to("count_hosted_chapters") == []

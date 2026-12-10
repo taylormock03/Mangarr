@@ -5,6 +5,7 @@ from __future__ import annotations
 from datetime import datetime
 from pathlib import Path as FilePath, PurePosixPath
 from typing import Any, Optional
+from urllib.parse import urlsplit
 
 from fastapi import APIRouter, Depends, Path, Query, Request
 from fastapi.responses import FileResponse, Response
@@ -26,6 +27,7 @@ from services.library_common import (
     NATIVE_FORMATS,
     UNKNOWN_VOLUME_LABEL,
     display_title,
+    is_web_link,
     target_format,
     volume_sort_key,
 )
@@ -102,6 +104,15 @@ def _mangadex_url(manga: Manga) -> Optional[str]:
     return None
 
 
+def _external_link(manga: Manga) -> Optional[tuple[str, str]]:
+    """The publisher link and its host name, or None when the stored value is not a web link."""
+    url = manga.external_chapters_url
+    if not is_web_link(url):
+        return None
+    url = url.strip()
+    return url, urlsplit(url).hostname or urlsplit(url).netloc
+
+
 def _record_view(user: Optional[User], manga_id: int) -> None:
     if user is None:
         return
@@ -155,6 +166,7 @@ def _page_context(db: Session, manga: Manga, settings: SettingsSnapshot) -> dict
         select(func.count(Chapter.id)).where(Chapter.manga_id == manga.id, _in_language(settings))
     )
     title = display_title(manga, settings)
+    external_link = _external_link(manga)
     # The Background_Worker changes volumes only while it has a job of this manga.
     downloading = db.scalar(
         select(DownloadJob.id).where(DownloadJob.manga_id == manga.id, DownloadJob.state.in_(ACTIVE_STATES)).limit(1)
@@ -171,6 +183,8 @@ def _page_context(db: Session, manga: Manga, settings: SettingsSnapshot) -> dict
         "volumes": volumes,
         "volume_total": len(volumes),
         "chapter_total": chapter_total or 0,
+        "external_link": external_link,
+        "external_only": not chapter_total and external_link is not None,
         "preferred_language": settings.preferred_language,
         "chapters_url": MANGA_VOLUME_CHAPTERS,
         "unknown_label": UNKNOWN_VOLUME_LABEL,

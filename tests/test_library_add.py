@@ -1,6 +1,7 @@
 """Adding one manga: the records it creates, and the outcomes the add page reports."""
 import asyncio
 import logging
+from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
 
@@ -9,10 +10,12 @@ from sqlalchemy import func, select
 
 from models.models import Chapter, DownloadJob, Manga, User, Volume
 from services import library_add, library_manage
-from services.errors import MangaDexNotFoundError
+from services.errors import MangaDexNotFoundError, MangaDexUnavailableError
 from services.interfaces import ChapterMeta, MangaMeta, Tag
 from services.library_common import UNKNOWN_VOLUME_LABEL
-from tests.fakes import FakeDownloadQueue, FakeMangaDexClient, make_settings
+from services.mangadex_client import MangaDexClient
+from tests.fakes import FakeDownloadQueue, FakeMangaDexClient, MangaDexMock, make_settings, mangadex_entity
+from tests.fixtures.mangadex_feeds import MANGA_UP_FEED, MANGA_UP_FIRST_URL, MANGA_UP_MANGA_ID, feed_route
 
 MANGA_ID = "0f6a2c3e-1b2d-4c5e-8f90-a1b2c3d4e5f6"
 OTHER_ID = "9e8d7c6b-5a49-4382-a1b0-c9d8e7f6a5b4"
@@ -464,3 +467,65 @@ async def test_failed_queueing_undoes_the_add(db_session_factory, user, client, 
         assert session.scalar(select(func.count()).select_from(Chapter)) == 0
     # A leftover folder would push a retried add onto a suffixed name.
     assert not (Path(settings.library_root) / "Blue Sky").exists()
+
+
+# --- External chapters -----------------------------------------------------------
+
+
+def _manga_up_entity():
+    return mangadex_entity(
+        {
+            "id": MANGA_UP_MANGA_ID,
+            "type": "manga",
+            "attributes": {"title": {"en": "The Apothecary Diaries"}, "originalLanguage": "ja", "tags": []},
+            "relationships": [],
+        }
+    )
+
+
+async def test_adding_a_manga_whose_chapters_are_all_external_creates_no_volumes(
+    db_session_factory, user, settings, queue, fake_clock
+):
+    mock = MangaDexMock(
+        {
+            ("GET", f"/manga/{MANGA_UP_MANGA_ID}"): _manga_up_entity(),
+            ("GET", f"/manga/{MANGA_UP_MANGA_ID}/feed"): feed_route(MANGA_UP_FEED),
+        }
+    )
+    client = MangaDexClient("worker", transport=mock.transport, clock=fake_clock)
+    try:
+        result = await _add(MANGA_UP_MANGA_ID, user, client, settings, queue, db_session_factory)
+    finally:
+        await client.aclose()
+
+    assert result.outcome == library_add.OUTCOME_ADDED_NO_CHAPTERS
+    manga, volumes, chapters = _load(db_session_factory, result.manga_id)
+    assert volumes == []
+    assert chapters == []
+    assert queue.calls_to("enqueue") == []
+    assert manga.external_chapters_url == MANGA_UP_FIRST_URL
+
+
+async def test_the_publisher_link_is_the_earliest_external_chapter(db_session_factory, user, client, settings, queue):
+    later = replace(_chapter("ext-2", "2", "1"), external_url="https://publisher.example/2")
+    earlier = replace(_chapter("ext-1", "1", "1"), external_url="https://publisher.example/1")
+    client.add_manga(_meta(), [*CHAPTERS, later, earlier])
+
+    result = await _add(MANGA_ID, user, client, settings, queue, db_session_factory)
+
+    manga, _, chapters = _load(db_session_factory, result.manga_id)
+    assert result.outcome == library_add.OUTCOME_ADDED
+    assert "ext-1" not in {chapter.mangadex_chapter_id for chapter in chapters}
+    assert manga.external_chapters_url == "https://publisher.example/1"
+
+
+async def test_an_add_keeps_working_when_the_external_chapter_lookup_fails(
+    db_session_factory, user, client, settings, queue
+):
+    client.fail("get_external_chapters", MangaDexUnavailableError("MangaDex is down"))
+
+    result = await _add(MANGA_ID, user, client, settings, queue, db_session_factory)
+
+    assert result.outcome == library_add.OUTCOME_ADDED
+    manga, _, _ = _load(db_session_factory, result.manga_id)
+    assert manga.external_chapters_url is None

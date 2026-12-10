@@ -156,7 +156,8 @@ def test_dashboard_shows_titles_and_the_title_filter_as_text(client, db_session_
     assert title in page.attributes.get("value", [])
 
 
-@reuse_fixtures
+# Each example renders a whole page, which can pass the default deadline on a loaded machine.
+@settings(reuse_fixtures, deadline=None)
 @given(
     main_title=titles,
     alternative_title=titles,

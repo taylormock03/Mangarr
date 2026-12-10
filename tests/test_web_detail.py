@@ -317,6 +317,50 @@ def test_detail_without_volumes_says_none_are_available(web_client, add_manga):
     assert "No volumes are available yet in en." in page.text
 
 
+PUBLISHER_URL = "https://global.manga-up.com/manga/164/14826"
+PUBLISHER_NOTICE = "is published on the publisher's site"
+
+
+def test_a_manga_whose_chapters_are_all_external_links_to_the_publisher(web_client, add_manga):
+    manga_id = add_manga(external_chapters_url=PUBLISHER_URL)
+
+    response = web_client().get(detail_url(manga_id))
+
+    page = parse(response.text)
+    notice = page.find(lambda node: node.tag == "p" and PUBLISHER_NOTICE in node.text)
+    assert notice.attrs["role"] == "status"
+    assert "Every chapter in en is published on the publisher's site" in notice.text
+    link = notice.find(tag("a"))
+    assert link.attrs["href"] == PUBLISHER_URL
+    assert link.text == "Read on global.manga-up.com"
+    assert set(link.attrs["rel"].split()) == {"noopener", "noreferrer"}
+    assert "No volumes are available yet" not in response.text
+
+
+def test_a_manga_with_hosted_chapters_shows_no_publisher_notice(web_client, add_manga):
+    manga_id = add_manga(
+        volumes=[{"volume_label": "1", "sort_key": 1.0, "chapter_count": 1}],
+        chapters=[{"chapter_number": "1", "volume_label": "1", "language": "en"}],
+        external_chapters_url=PUBLISHER_URL,
+    )
+
+    response = web_client().get(detail_url(manga_id))
+
+    assert PUBLISHER_NOTICE not in response.text
+    assert PUBLISHER_URL not in response.text
+
+
+@pytest.mark.parametrize("stored", ["javascript:alert(1)", "ftp://publisher.example/1", "https:///chapter/1"])
+def test_a_stored_publisher_link_that_is_not_http_is_not_rendered(web_client, add_manga, stored):
+    manga_id = add_manga(external_chapters_url=stored)
+
+    response = web_client().get(detail_url(manga_id))
+
+    assert PUBLISHER_NOTICE not in response.text
+    assert stored not in response.text
+    assert "No volumes are available yet in en." in response.text
+
+
 # Chapter expansion
 
 

@@ -9,7 +9,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Literal, Protocol, runtime_checkable
+from typing import TYPE_CHECKING, Any, Literal, Protocol, Sequence, runtime_checkable
 
 if TYPE_CHECKING:
     # Type-only so this module never pulls SQLAlchemy models into a process that does not need them.
@@ -40,6 +40,8 @@ class MangaMeta:
     artists: list[str] = field(default_factory=list)
     tags: list[Tag] = field(default_factory=list)
     cover_file_name: str | None = None
+    # Languages MangaDex has chapters in, hosted or external; None when MangaDex did not say.
+    available_languages: tuple[str, ...] | None = None
 
     @property
     def mangadex_url(self) -> str:
@@ -55,6 +57,9 @@ class ChapterMeta:
     title: str | None
     language: str
     publish_date: datetime | None
+    # Set when the chapter is published on the publisher's site, which the Downloader cannot fetch.
+    external_url: str | None = None
+    group_ids: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -132,6 +137,10 @@ class MangaDexClientProtocol(Protocol):
 
     async def get_chapters(self, manga_id: str, language: str) -> list[ChapterMeta]: ...
 
+    async def get_external_chapters(self, manga_id: str, language: str) -> list[ChapterMeta]: ...
+
+    async def count_hosted_chapters(self, manga_id: str, language: str) -> int: ...
+
     async def get_covers(self, manga_id: str) -> list[CoverMeta]: ...
 
     # size None fetches the original image; 256 or 512 fetches that MangaDex thumbnail.
@@ -167,6 +176,8 @@ class DownloaderRunnerProtocol(Protocol):
         manga: Manga,
         settings: SettingsSnapshot,
         volume_range: tuple[str, str] | None = None,
+        # Scanlation group ids the Downloader skips for this run only.
+        group_blacklist: Sequence[str] = (),
     ) -> DownloaderResult: ...
 
     def terminate(self) -> None: ...

@@ -6,6 +6,7 @@ import asyncio
 import dataclasses
 import os
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -13,7 +14,7 @@ from hypothesis import HealthCheck, given, settings
 from hypothesis import strategies as st
 
 from app.validators import is_uuid, safe_name
-from services.downloader_runner import NO_NUMBERED_VOLUMES, DownloaderRunner
+from services.downloader_runner import LAUNCHER_PATH, NO_NUMBERED_VOLUMES, DownloaderRunner
 from services.errors import DownloadError
 from services.interfaces import AppServices, WorkerContext
 from services.library_common import manga_folder
@@ -113,7 +114,7 @@ def _run(manga, snapshot, vol_range):
         ]:
             patch.setattr(module, name, _forbidden)
         try:
-            result = asyncio.run(DownloaderRunner(program=PROGRAM).run(manga, snapshot, vol_range))
+            result = asyncio.run(DownloaderRunner().run(manga, snapshot, vol_range))
         except DownloadError:
             result = None
     return recorder, result
@@ -163,11 +164,12 @@ def test_downloader_gets_an_argument_list_with_closed_stdin_and_a_uuid_url(
     process = recorder.processes[0]
     argv = process.argv
     assert all(isinstance(arg, str) for arg in argv)
-    assert argv[0] == PROGRAM
+    assert argv[:2] == [sys.executable, str(LAUNCHER_PATH)]
     assert process.kwargs.get("stdin") == asyncio.subprocess.DEVNULL
     assert not process.kwargs.get("shell")
 
-    positionals, options = _options(argv)
+    # _options skips the program, so drop the interpreter and pass the launcher in its place.
+    positionals, options = _options(argv[1:])
     # The title never reaches the manga argument; only the validated ID does.
     assert positionals == [f"https://mangadex.org/title/{mangadex_id}"]
 

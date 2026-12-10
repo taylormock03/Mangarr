@@ -1,5 +1,9 @@
 """Download queue, Downloader runner and conversion wiring, against a temporary database."""
+import asyncio
+import logging
+import os
 import signal
+import sys
 from datetime import datetime
 from pathlib import Path
 
@@ -9,15 +13,23 @@ from sqlalchemy import select
 from models.models import AppSettings, DownloadJob, Manga, Volume, utc_now
 from services.database_utils import session_scope
 from services.download_manager import TIMEOUT_MESSAGE, DownloadManager
-from services.downloader_runner import DOWNLOAD_TIMEOUT_SECONDS, DownloaderRunner
-from services.errors import ConflictError, ConversionError, DownloadError, NotFoundError
-from services.interfaces import DownloaderResult, WorkerContext
+from services.downloader_launcher import FALLBACK_WARNING
+from services.downloader_runner import DOWNLOAD_TIMEOUT_SECONDS, LAUNCHER_PATH, DownloaderRunner
+from services.errors import (
+    ConflictError,
+    ConversionError,
+    DownloadError,
+    MangaDexUnavailableError,
+    NotFoundError,
+)
+from services.interfaces import ChapterMeta, DownloaderResult, MangaMeta, WorkerContext
 from services.library_common import volume_sort_key
 from tests.fakes import (
     FakeClock,
     FakeConverterRunner,
     FakeDownloaderRunner,
     FakeFileRegistrar,
+    FakeMangaDexClient,
     make_settings,
 )
 
@@ -90,10 +102,10 @@ def _set_job(factory, job_id, **values):
             setattr(job, name, value)
 
 
-def _context(manager, *, downloader=None, converter=None, registrar=None, clock=None):
+def _context(manager, *, downloader=None, converter=None, registrar=None, clock=None, mangadex_client=None):
     return WorkerContext(
         config=None,
-        mangadex_client=None,
+        mangadex_client=mangadex_client,
         download_manager=manager,
         downloader=downloader or FakeDownloaderRunner(),
         converter=converter or FakeConverterRunner(),
@@ -638,3 +650,144 @@ async def test_a_volume_0_only_job_fetches_only_volume_0_and_keeps_the_numbered_
     assert "0" not in argv
     assert "--replace" not in argv
     assert _volumes_the_downloader_fetches(argv, library / FOLDER, ["0", "1", "2"]) == ["0"]
+
+
+# --- External chapters ---------------------------------------------------------
+
+HOSTED_GROUP = "11111111-aaaa-4aaa-8aaa-000000000001"
+EXTERNAL_GROUP = "22222222-bbbb-4bbb-8bbb-000000000002"
+MIXED_GROUP = "33333333-cccc-4ccc-8ccc-000000000003"
+
+
+def _manga():
+    return Manga(mangadex_id=MANGADEX_ID, title=FOLDER, titles={"en": FOLDER}, folder_name=FOLDER)
+
+
+def _feed_chapter(chapter_id, volume, groups, external_url=None):
+    return ChapterMeta(
+        id=chapter_id,
+        chapter_number=chapter_id,
+        volume_label=volume,
+        title=None,
+        language="en",
+        publish_date=datetime(2024, 1, 1),
+        external_url=external_url,
+        group_ids=tuple(groups),
+    )
+
+
+def _client_with_mixed_groups():
+    client = FakeMangaDexClient()
+    meta = MangaMeta(
+        id=MANGADEX_ID, title=FOLDER, titles={"en": FOLDER}, original_language="ja",
+        description="", status="ongoing", year=None,
+    )
+    client.add_manga(
+        meta,
+        [
+            _feed_chapter("1", "1", [HOSTED_GROUP]),
+            _feed_chapter("2", "1", [EXTERNAL_GROUP], "https://publisher.example/2"),
+            _feed_chapter("3", "3", [MIXED_GROUP]),
+            _feed_chapter("4", "3", [MIXED_GROUP], "https://publisher.example/4"),
+        ],
+    )
+    return client
+
+
+async def test_the_downloader_runs_through_the_launcher(subprocess_recorder, library):
+    runner = DownloaderRunner()
+
+    await runner.run(_manga(), make_settings(library_root=str(library)))
+
+    [argv] = subprocess_recorder.calls
+    assert argv[:3] == [sys.executable, str(LAUNCHER_PATH), f"https://mangadex.org/title/{MANGADEX_ID}"]
+
+
+async def test_a_blacklist_is_passed_only_in_the_downloader_environment(subprocess_recorder, library):
+    runner = DownloaderRunner()
+
+    await runner.run(
+        _manga(),
+        make_settings(library_root=str(library)),
+        group_blacklist=[EXTERNAL_GROUP, "not-a-uuid", EXTERNAL_GROUP, MIXED_GROUP],
+    )
+
+    [process] = subprocess_recorder.processes
+    assert process.kwargs["env"]["MANGADEXDL_GROUP_BLACKLIST"] == f"{EXTERNAL_GROUP},{MIXED_GROUP}"
+    assert process.kwargs["env"]["PATH"] == os.environ["PATH"]
+    assert "MANGADEXDL_GROUP_BLACKLIST" not in os.environ
+
+
+@pytest.mark.parametrize("blacklist", [(), ("not-a-uuid",)])
+async def test_no_environment_is_set_without_a_blacklist(subprocess_recorder, library, blacklist):
+    runner = DownloaderRunner()
+
+    await runner.run(_manga(), make_settings(library_root=str(library)), group_blacklist=blacklist)
+
+    [process] = subprocess_recorder.processes
+    assert "env" not in process.kwargs
+
+
+async def test_the_launcher_warning_is_logged(subprocess_recorder, library, caplog):
+    subprocess_recorder.queue(stderr=(FALLBACK_WARNING + "\n").encode() * 2)
+    runner = DownloaderRunner()
+
+    with caplog.at_level(logging.WARNING, logger="services.downloader_runner"):
+        result = await runner.run(_manga(), make_settings(library_root=str(library)))
+
+    assert result.returncode == 0
+    warnings = [r.getMessage() for r in caplog.records if "external chapters are not filtered out" in r.getMessage()]
+    assert warnings == [f"mangadex-downloader {MANGADEX_ID}: external chapters are not filtered out"]
+
+
+async def test_groups_with_only_external_chapters_are_blacklisted_for_that_run_only(db_session_factory, library):
+    manga_id = _seed(db_session_factory, library, MIXED_VOLUMES)
+    manager = DownloadManager(db_session_factory)
+    downloader = FakeDownloaderRunner()
+    client = _client_with_mixed_groups()
+    ctx = _context(manager, downloader=downloader, clock=FakeClock(), mangadex_client=client)
+    job_id = await manager.enqueue(manga_id, "missing")
+
+    assert await _run_next(manager, ctx) == (job_id, "completed")
+
+    runs = downloader.calls_to("run")
+    assert len(runs) > 1
+    assert {tuple(run["group_blacklist"]) for run in runs} == {(EXTERNAL_GROUP,)}
+    assert client.calls_to("get_chapters") == [{"manga_id": MANGADEX_ID, "language": "en"}]
+    assert client.calls_to("get_external_chapters") == [{"manga_id": MANGADEX_ID, "language": "en"}]
+
+
+async def test_a_failed_external_lookup_still_runs_the_download(db_session_factory, library):
+    manga_id = _seed(db_session_factory, library, MIXED_VOLUMES)
+    manager = DownloadManager(db_session_factory)
+    downloader = FakeDownloaderRunner()
+    client = _client_with_mixed_groups()
+    client.fail("get_external_chapters", MangaDexUnavailableError("MangaDex is down"))
+    ctx = _context(manager, downloader=downloader, clock=FakeClock(), mangadex_client=client)
+    job_id = await manager.enqueue(manga_id, "one", "1")
+
+    assert await _run_next(manager, ctx) == (job_id, "completed")
+
+    [run] = downloader.calls_to("run")
+    assert tuple(run["group_blacklist"]) == ()
+
+
+async def test_a_cancel_during_the_external_lookup_cancels_the_job(db_session_factory, library):
+    manga_id = _seed(db_session_factory, library, MIXED_VOLUMES)
+    manager = DownloadManager(db_session_factory, cancel_poll_seconds=0.01)
+    downloader = FakeDownloaderRunner()
+
+    class SlowClient(FakeMangaDexClient):
+        async def get_external_chapters(self, manga_id, language):
+            _set_job(db_session_factory, job_id, cancel_requested=True)
+            # MangaDex never answers; only the cancel can end the wait.
+            await asyncio.Event().wait()
+
+    client = SlowClient()
+    client.add_manga(_client_with_mixed_groups().manga[MANGADEX_ID])
+    ctx = _context(manager, downloader=downloader, clock=FakeClock(), mangadex_client=client)
+    job_id = await manager.enqueue(manga_id, "one", "1")
+
+    assert await asyncio.wait_for(_run_next(manager, ctx), 5) == (job_id, "cancelled")
+
+    assert downloader.calls_to("run") == []

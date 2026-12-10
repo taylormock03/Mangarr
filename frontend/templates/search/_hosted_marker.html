@@ -1,0 +1,6 @@
+{#
+  Context: `no_hosted_chapters`, `language` (the Preferred_Language).
+#}
+{% if no_hosted_chapters %}
+<p class="self-start rounded-md border border-amber-700 bg-amber-950 px-2 py-1 text-sm text-amber-100">No downloadable chapters in {{ language }}</p>
+{% endif %}

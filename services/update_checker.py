@@ -21,6 +21,7 @@ from services.interfaces import (
 )
 from services.library_common import (
     UNKNOWN_VOLUME_LABEL,
+    external_chapters_url,
     group_chapters,
     manga_folder,
     save_main_cover,
@@ -138,12 +139,13 @@ class UpdateChecker:
         # All MangaDex calls and the cover file write happen before the write transaction opens.
         meta = await self.client.get_manga(manga.mangadex_id)
         chapters = await self.client.get_chapters(manga.mangadex_id, settings.preferred_language)
+        external = await self._external_chapters(manga, settings)
         cover: Optional[str] = None
         if manga.cover_retry_pending:
             cover = await self._retry_cover(manga, meta, settings)
 
         result = run_write(
-            lambda session: self._apply(session, manga, meta, chapters, cover),
+            lambda session: self._apply(session, manga, meta, chapters, cover, external),
             self.session_factory,
         )
         if result.missing or not settings.auto_download or self.download_queue is None:
@@ -157,6 +159,16 @@ class UpdateChecker:
             if job_id is not None:
                 result.queued_volumes.append(label)
         return result
+
+    async def _external_chapters(
+        self, manga: Manga, settings: SettingsSnapshot
+    ) -> Optional[list[ChapterMeta]]:
+        # The check is still useful without them; stored chapters are only dropped once MangaDex confirms.
+        try:
+            return await self.client.get_external_chapters(manga.mangadex_id, settings.preferred_language)
+        except MangaDexError as exc:
+            logger.warning("External chapters of manga %s could not be fetched: %s", manga.mangadex_id, exc)
+            return None
 
     async def _retry_cover(
         self, manga: Manga, meta: MangaMeta, settings: SettingsSnapshot
@@ -178,6 +190,7 @@ class UpdateChecker:
         meta: MangaMeta,
         fetched: list[ChapterMeta],
         cover: Optional[str],
+        external: Optional[list[ChapterMeta]] = None,
     ) -> MangaCheckResult:
         result = MangaCheckResult(manga_id=manga.id, mangadex_id=manga.mangadex_id)
         record = session.get(Manga, manga.id)
@@ -195,6 +208,16 @@ class UpdateChecker:
             chapter.mangadex_chapter_id: chapter
             for chapter in session.query(Chapter).filter(Chapter.manga_id == record.id)
         }
+        if external is not None:
+            record.external_chapters_url = external_chapters_url(external)
+            # Adds made before external chapters were left out stored them as downloadable chapters.
+            external_ids = {chapter.id for chapter in external} & stored.keys()
+            if external_ids:
+                session.query(Chapter).filter(
+                    Chapter.manga_id == record.id, Chapter.mangadex_chapter_id.in_(external_ids)
+                ).delete(synchronize_session=False)
+                for chapter_id in external_ids:
+                    del stored[chapter_id]
         for item in {chapter.id: chapter for chapter in fetched}.values():
             label = _label(item.volume_label)
             existing = stored.get(item.id)

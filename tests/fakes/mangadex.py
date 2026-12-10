@@ -71,11 +71,25 @@ class FakeMangaDexClient(Recorder):
         except KeyError:
             raise MangaDexNotFoundError(f"manga {manga_id} not found") from None
 
-    async def get_chapters(self, manga_id: str, language: str) -> list[ChapterMeta]:
-        self._record("get_chapters", manga_id=manga_id, language=language)
+    def _feed(self, manga_id: str, language: str, external: bool) -> list[ChapterMeta]:
         if manga_id not in self.manga:
             raise MangaDexNotFoundError(f"manga {manga_id} not found")
-        return [chapter for chapter in self.chapters[manga_id] if chapter.language == language]
+        return [
+            chapter for chapter in self.chapters[manga_id]
+            if chapter.language == language and (chapter.external_url is not None) == external
+        ]
+
+    async def get_chapters(self, manga_id: str, language: str) -> list[ChapterMeta]:
+        self._record("get_chapters", manga_id=manga_id, language=language)
+        return self._feed(manga_id, language, external=False)
+
+    async def get_external_chapters(self, manga_id: str, language: str) -> list[ChapterMeta]:
+        self._record("get_external_chapters", manga_id=manga_id, language=language)
+        return self._feed(manga_id, language, external=True)
+
+    async def count_hosted_chapters(self, manga_id: str, language: str) -> int:
+        self._record("count_hosted_chapters", manga_id=manga_id, language=language)
+        return len(self._feed(manga_id, language, external=False))
 
     async def get_covers(self, manga_id: str) -> list[CoverMeta]:
         self._record("get_covers", manga_id=manga_id)

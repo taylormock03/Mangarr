@@ -18,7 +18,7 @@ from app.validators import is_uuid
 from config.paths import safe_join
 from models.models import DownloadJob, Manga, Volume, utc_now
 from services.database_utils import read_settings_snapshot, run_write, session_scope
-from services.errors import ConflictError, ConversionError, DownloadError, NotFoundError
+from services.errors import ConflictError, ConversionError, DownloadError, MangaDexError, NotFoundError
 from services.interfaces import CancelOutcome, DownloaderResult, DownloadScope, SettingsSnapshot
 from services.library_common import is_converted_format, target_format
 
@@ -323,6 +323,8 @@ class DownloadManager:
     ) -> str:
         if not is_uuid(manga.mangadex_id):
             return self._finish(job, STATE_FAILED, ctx, "The stored MangaDex ID is not a valid UUID.")
+        # None when a cancel cut the lookup short; the loop below then sees the cancel.
+        groups = await self._watched(job.id, ctx, self._external_only_groups(manga, settings, ctx)) or ()
         error: Optional[str] = None
         for volume_range in self._volume_ranges(job):
             if self._cancel_seen or self._cancel_flag(job.id):
@@ -330,7 +332,10 @@ class DownloadManager:
                 break
             try:
                 result = await self._watched(
-                    job.id, ctx, ctx.downloader.run(manga, settings, volume_range), ctx.downloader.terminate
+                    job.id,
+                    ctx,
+                    ctx.downloader.run(manga, settings, volume_range, group_blacklist=groups),
+                    ctx.downloader.terminate,
                 )
             except (DownloadError, ValueError, OSError) as exc:
                 error = str(exc) or exc.__class__.__name__
@@ -376,6 +381,33 @@ class DownloadManager:
         if errors:
             return self._finish(job, STATE_FAILED, ctx, "\n".join(errors))
         return self._finish(job, STATE_COMPLETED, ctx)
+
+    async def _external_only_groups(
+        self, manga: Manga, settings: SettingsSnapshot, ctx: Any
+    ) -> tuple[str, ...]:
+        """Scanlation groups whose chapters of this manga are all external, for the Downloader to skip."""
+        client = getattr(ctx, "mangadex_client", None)
+        if client is None:
+            return ()
+        language = settings.preferred_language
+        try:
+            hosted = await client.get_chapters(manga.mangadex_id, language)
+            external = await client.get_external_chapters(manga.mangadex_id, language)
+        except MangaDexError as exc:
+            # The launcher already drops external chapters, so the download can go ahead without this.
+            logger.warning("External chapter groups of manga %s could not be fetched: %s", manga.mangadex_id, exc)
+            return ()
+        hosted_groups = {group for chapter in hosted for group in chapter.group_ids}
+        external_groups = {group for chapter in external for group in chapter.group_ids}
+        kept = sorted(external_groups & hosted_groups)
+        if kept:
+            # Their external copies are dropped from the feed by the launcher, so their hosted chapters stay.
+            logger.info(
+                "Groups with hosted and external chapters of manga %s are kept: %s",
+                manga.mangadex_id,
+                ", ".join(kept),
+            )
+        return tuple(sorted(external_groups - hosted_groups))
 
     async def _run_convert_job(
         self, job: DownloadJob, manga: Manga, settings: SettingsSnapshot, ctx: Any

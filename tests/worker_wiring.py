@@ -122,6 +122,10 @@ class MangaDexCatalog:
     def feed_requests(self) -> list[httpx.Request]:
         return self.mock.requests_to(f"/manga/{MANGA_ID}/feed")
 
+    def hosted_feed_requests(self) -> list[httpx.Request]:
+        # Each check also asks for the external chapters, which is a separate feed request.
+        return [request for request in self.feed_requests() if request.url.params.get("includeExternalUrl") == "0"]
+
     def _feed(self, request: httpx.Request) -> httpx.Response:
         data = [
             {

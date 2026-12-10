@@ -1,6 +1,7 @@
 {#
   Context: `manga` (Manga), `title`, `alternative_titles` (language, title pairs), `authors`, `artists`,
-  `tags`, `mangadex_url`, `cover_url`, `volumes`, `volume_total`, `chapter_total`, `preferred_language`,
+  `tags`, `mangadex_url`, `cover_url`, `volumes`, `volume_total`, `chapter_total`, `external_link`
+  (publisher URL and host, or None), `external_only` (no hosted chapters, only external ones), `preferred_language`,
   `chapters_url`, `unknown_label`, `file_state_labels`, `format_labels`, `format_choices`,
   `default_format`, `target_format`, `custom_title_max`, `parts_url`, `manga_changed_event`,
   `jobs_changed_event`, `polling`, `refresh_seconds`, `csrf_token`.
@@ -52,13 +53,19 @@
 
   <section aria-labelledby="volumes-heading" class="mt-6">
     <h2 id="volumes-heading" class="text-lg font-semibold text-white">Volumes</h2>
+    {% if external_only %}
+    <p class="mt-3 rounded-md border border-amber-700 bg-amber-950 px-4 py-3 text-sm text-amber-100" role="status">
+      Every chapter in {{ preferred_language }} is published on the publisher's site, so Mangarr cannot download it.
+      <a href="{{ external_link[0] }}" rel="noopener noreferrer" target="_blank" class="underline hover:text-white">Read on {{ external_link[1] }}</a>
+    </p>
+    {% endif %}
     {% if volumes %}
     <ul class="mt-3 flex flex-col gap-2" role="list">
       {% for volume in volumes %}
       {% include "manga/_volume.html" %}
       {% endfor %}
     </ul>
-    {% else %}
+    {% elif not external_only %}
     <p class="mt-3 text-sm text-slate-300">No volumes are available yet in {{ preferred_language }}.</p>
     {% endif %}
   </section>

@@ -100,6 +100,8 @@ class Manga(Base):
     # Folder inside the Library_Root that holds the files; it can differ from the Safe_Name
     # after a collision suffix, and NULL means "derive it from the Display_Title".
     folder_name = Column(String(500))
+    # Publisher link shown when no chapter in the Preferred_Language is hosted on MangaDex.
+    external_chapters_url = Column(String(1000))
     latest_new_volume_at = Column(DateTime)
     created_at = Column(DateTime, default=utc_now)
     updated_at = Column(DateTime, default=utc_now, onupdate=utc_now)

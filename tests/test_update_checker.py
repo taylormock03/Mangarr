@@ -1,5 +1,6 @@
 """Update_Checker against a real SQLite database and the in-memory MangaDex client."""
 import logging
+from dataclasses import replace
 from datetime import datetime
 
 import pytest
@@ -10,8 +11,10 @@ from services.database_utils import session_scope
 from services.errors import MangaDexUnavailableError
 from services.interfaces import ChapterMeta, MangaMeta, Tag
 from services.library_common import UNKNOWN_VOLUME_LABEL, volume_sort_key
+from services.mangadex_client import MangaDexClient
 from services.update_checker import UpdateChecker
-from tests.fakes import FakeDownloadQueue, FakeMangaDexClient
+from tests.fakes import FakeDownloadQueue, FakeMangaDexClient, MangaDexMock, mangadex_entity
+from tests.fixtures.mangadex_feeds import MANGA_UP_FEED, MANGA_UP_FIRST_URL, MANGA_UP_MANGA_ID, feed_route
 
 MD_A = "aaaaaaaa-0000-0000-0000-000000000001"
 MD_B = "bbbbbbbb-0000-0000-0000-000000000002"
@@ -629,9 +632,88 @@ async def test_no_transaction_is_open_during_mangadex_calls(
     assert [method for method, _ in client.checked_out] == [
         "get_manga",
         "get_chapters",
+        "get_external_chapters",
         "fetch_cover_bytes",
         "get_manga",
         "get_chapters",
+        "get_external_chapters",
     ]
     assert all(count == 0 for _, count in client.checked_out)
 
+
+# --- External chapters ---------------------------------------------------------
+
+
+def _manga_up_client(fake_clock):
+    entity = mangadex_entity(
+        {
+            "id": MANGA_UP_MANGA_ID,
+            "type": "manga",
+            "attributes": {"title": {"en": "Blue Sky"}, "originalLanguage": "ja", "tags": []},
+            "relationships": [],
+        }
+    )
+    mock = MangaDexMock(
+        {
+            ("GET", f"/manga/{MANGA_UP_MANGA_ID}"): entity,
+            ("GET", f"/manga/{MANGA_UP_MANGA_ID}/feed"): feed_route(MANGA_UP_FEED),
+        }
+    )
+    return MangaDexClient("worker", transport=mock.transport, clock=fake_clock)
+
+
+async def test_a_check_drops_stored_external_chapters_and_queues_nothing(db_session_factory, queue, fake_clock):
+    _seed_settings(db_session_factory, auto_download=True)
+    # As stored by an add made before external chapters were left out.
+    manga_id = _seed_manga(
+        db_session_factory,
+        MANGA_UP_MANGA_ID,
+        chapters=[(item["id"], "1") for item in MANGA_UP_FEED],
+        volumes=[("1", 3, "downloaded")],
+    )
+    client = _manga_up_client(fake_clock)
+    try:
+        summary = await _checker(client, queue, db_session_factory, fake_clock).run()
+    finally:
+        await client.aclose()
+
+    assert summary.failed == []
+    assert _chapter_ids(db_session_factory, manga_id) == {}
+    volumes = _volumes(db_session_factory, manga_id)
+    assert list(volumes) == ["1"]
+    assert volumes["1"].chapter_count == 0
+    assert volumes["1"].file_state == "downloaded"
+    assert queue.calls_to("enqueue") == []
+    assert _manga(db_session_factory, manga_id).external_chapters_url == MANGA_UP_FIRST_URL
+
+
+async def test_a_check_keeps_stored_chapters_when_the_external_lookup_fails(
+    db_session_factory, client, queue, fake_clock
+):
+    _seed_settings(db_session_factory, auto_download=False)
+    manga_id = _seed_manga(
+        db_session_factory, MD_A, chapters=[("a1", "1"), ("ext-1", "1")], volumes=[("1", 2, "missing")]
+    )
+    external = replace(_chapter("ext-1", "1"), external_url="https://publisher.example/1")
+    client.add_manga(_meta(MD_A), [_chapter("a1", "1"), external])
+    client.fail("get_external_chapters", MangaDexUnavailableError("MangaDex is down"))
+
+    summary = await _checker(client, queue, db_session_factory, fake_clock).run()
+
+    assert summary.failed == []
+    assert _chapter_ids(db_session_factory, manga_id) == {"a1": "1", "ext-1": "1"}
+    assert _volumes(db_session_factory, manga_id)["1"].chapter_count == 2
+
+
+async def test_a_hosted_chapter_is_kept_next_to_an_external_copy(db_session_factory, client, queue, fake_clock):
+    _seed_settings(db_session_factory, auto_download=False)
+    manga_id = _seed_manga(db_session_factory, MD_A, chapters=[("ext-2", "1")], volumes=[("1", 1, "missing")])
+    hosted = _chapter("hosted-2", "1", number="2")
+    external = replace(_chapter("ext-2", "1", number="2"), external_url="https://publisher.example/2")
+    client.add_manga(_meta(MD_A), [hosted, external])
+
+    await _checker(client, queue, db_session_factory, fake_clock).run()
+
+    assert _chapter_ids(db_session_factory, manga_id) == {"hosted-2": "1"}
+    assert _volumes(db_session_factory, manga_id)["1"].chapter_count == 1
+    assert _manga(db_session_factory, manga_id).external_chapters_url == "https://publisher.example/2"

@@ -7,14 +7,16 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
 import re
 import sys
 import unicodedata
 from collections import deque
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Callable, Sequence
 
 from app.validators import is_uuid
+from services import downloader_launcher
 from services.errors import DownloadError
 from services.interfaces import DownloaderResult, SettingsSnapshot
 from services.library_common import (
@@ -49,10 +51,15 @@ _ANSI_RE = re.compile(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)
 _LINE_BREAK_RE = re.compile(r"\r\n|\r|\n")
 
 
-def _default_program() -> str:
-    # A venv worker started without activation has no venv bin directory on PATH.
-    sibling = Path(sys.executable).with_name("mangadex-downloader")
-    return str(sibling) if sibling.is_file() else "mangadex-downloader"
+LAUNCHER_PATH = Path(downloader_launcher.__file__).resolve()
+# Printed by the launcher when it could not filter external chapters out of the Downloader's feed.
+LAUNCHER_WARNING_MARKER = "Mangarr launcher:"
+GROUP_BLACKLIST_ENV = "MANGADEXDL_GROUP_BLACKLIST"
+
+
+def _default_command() -> list[str]:
+    # The worker's own interpreter has the Downloader installed, with or without an activated venv.
+    return [sys.executable, str(LAUNCHER_PATH)]
 
 
 def _clean_line(line: str) -> str:
@@ -84,9 +91,13 @@ def _volume_bound(label: str) -> str | None:
 class _ErrorTail:
     """Bounded tail of the Downloader's error output, collected while it runs."""
 
-    def __init__(self, max_lines: int = ERROR_TAIL_LINES) -> None:
+    def __init__(
+        self, max_lines: int = ERROR_TAIL_LINES, on_line: Callable[[str], None] | None = None
+    ) -> None:
         self._lines: deque[str] = deque(maxlen=max_lines)
         self._pending = b""
+        self._on_line = on_line
+        self._on_line_failed = False
 
     def feed(self, chunk: bytes) -> None:
         data = self._pending + chunk
@@ -103,6 +114,13 @@ class _ErrorTail:
         cleaned = _clean_line(raw.decode("utf-8", errors="replace"))
         if cleaned:
             self._lines.append(cleaned)
+            if self._on_line is not None and not self._on_line_failed:
+                # Watching the output must never stop the download.
+                try:
+                    self._on_line(cleaned)
+                except Exception:
+                    self._on_line_failed = True
+                    logger.exception("Could not process a line of Downloader output")
 
     def text(self, max_lines: int = ERROR_TAIL_LINES) -> str:
         lines = list(self._lines)
@@ -118,7 +136,8 @@ class DownloaderRunner:
         timeout: float = DOWNLOAD_TIMEOUT_SECONDS,
         terminate_grace: float = TERMINATE_GRACE_SECONDS,
     ) -> None:
-        self._program = program or _default_program()
+        # An explicit program replaces the launcher, e.g. a stand-in Downloader in tests.
+        self._command = [program] if program else _default_command()
         self._timeout = timeout
         self._grace = terminate_grace
         self._process: asyncio.subprocess.Process | None = None
@@ -147,7 +166,7 @@ class DownloaderRunner:
         name = _escape_placeholders(out_dir.name)
         original = settings.image_quality != "data-saver"
         argv = [
-            self._program,
+            *self._command,
             f"https://mangadex.org/title/{mangadex_id}",
             "--path", _escape_placeholders(str(out_dir)),
             # The volume formats write one file per volume.
@@ -181,8 +200,14 @@ class DownloaderRunner:
         manga: Manga,
         settings: SettingsSnapshot,
         volume_range: tuple[str, str] | None = None,
+        group_blacklist: Sequence[str] = (),
     ) -> DownloaderResult:
         argv = self.build_downloader_argv(manga, settings, volume_range)
+        groups = list(dict.fromkeys(group for group in group_blacklist if is_uuid(group)))
+        extra: dict[str, dict[str, str]] = {}
+        if groups:
+            # Set for this process only, so one manga's blacklist never reaches another manga's run.
+            extra["env"] = {**os.environ, GROUP_BLACKLIST_ENV: ",".join(groups)}
         self._terminate_requested = False
         self._stop = asyncio.Event()
         try:
@@ -192,13 +217,14 @@ class DownloaderRunner:
                 stdin=asyncio.subprocess.DEVNULL,
                 stdout=asyncio.subprocess.DEVNULL,
                 stderr=asyncio.subprocess.PIPE,
+                **extra,
             )
         except OSError as exc:
             self._stop = None
             raise DownloadError(f"The Downloader could not be started: {exc}") from exc
 
         self._process = process
-        tail = _ErrorTail()
+        tail = _ErrorTail(on_line=self._launcher_warning(manga.mangadex_id))
         reader = asyncio.create_task(self._collect(process.stderr, tail))
         timed_out = False
         try:
@@ -236,6 +262,18 @@ class DownloaderRunner:
             logger.warning("Downloader exited with status %s for manga %s", returncode, manga.mangadex_id)
             return DownloaderResult(returncode=returncode, error_output=tail.text())
         return DownloaderResult(returncode=0)
+
+    @staticmethod
+    def _launcher_warning(mangadex_id: str) -> Callable[[str], None]:
+        warned = False
+
+        def check(line: str) -> None:
+            nonlocal warned
+            if not warned and LAUNCHER_WARNING_MARKER in line:
+                warned = True
+                logger.warning("mangadex-downloader %s: external chapters are not filtered out", mangadex_id)
+
+        return check
 
     def terminate(self) -> None:
         """Ask the running Downloader to stop; run() escalates to SIGKILL after the grace period."""

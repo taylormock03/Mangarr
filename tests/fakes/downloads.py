@@ -4,7 +4,7 @@ from __future__ import annotations
 import asyncio
 import inspect
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Callable
+from typing import TYPE_CHECKING, Any, Callable, Sequence
 
 from services.interfaces import CancelOutcome, DownloaderResult, DownloadScope, SettingsSnapshot
 from tests.fakes._recorder import Recorder
@@ -62,9 +62,12 @@ class FakeDownloaderRunner(Recorder):
         manga: Manga,
         settings: SettingsSnapshot,
         volume_range: tuple[str, str] | None = None,
+        group_blacklist: Sequence[str] = (),
     ) -> DownloaderResult:
         self._terminated = False
-        self._record("run", manga=manga, settings=settings, volume_range=volume_range)
+        self._record(
+            "run", manga=manga, settings=settings, volume_range=volume_range, group_blacklist=group_blacklist
+        )
         if self.on_run is not None:
             outcome = self.on_run(manga, settings, volume_range)
             if inspect.isawaitable(outcome):

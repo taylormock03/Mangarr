@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import math
 import time
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
@@ -186,6 +187,10 @@ def _parse_manga(raw: Any) -> MangaMeta:
 
     tags_raw = attributes.get("tags") or []
     _expect(tags_raw, list, "manga.tags")
+    languages = attributes.get("availableTranslatedLanguages")
+    if languages is not None:
+        _expect(languages, list, "manga.availableTranslatedLanguages")
+        languages = tuple(code for code in languages if isinstance(code, str))
 
     authors: list[str] = []
     artists: list[str] = []
@@ -224,6 +229,7 @@ def _parse_manga(raw: Any) -> MangaMeta:
         artists=artists,
         tags=[_parse_tag(tag) for tag in tags_raw],
         cover_file_name=cover_file_name,
+        available_languages=languages,
     )
 
 
@@ -240,6 +246,19 @@ def _parse_datetime(value: str | None) -> datetime | None:
     return parsed
 
 
+def _group_ids(raw: dict) -> tuple[str, ...]:
+    relationships = raw.get("relationships")
+    if not isinstance(relationships, list):
+        return ()
+    ids = []
+    for relation in relationships:
+        _expect(relation, dict, "chapter.relationships[]")
+        relation_id = relation.get("id")
+        if relation.get("type") == "scanlation_group" and isinstance(relation_id, str):
+            ids.append(relation_id)
+    return tuple(ids)
+
+
 def _parse_chapter(raw: Any) -> ChapterMeta:
     chapter_id = _field(raw, "id", str, "chapter")
     attributes = _field(raw, "attributes", dict, "chapter")
@@ -250,6 +269,8 @@ def _parse_chapter(raw: Any) -> ChapterMeta:
         title=_optional_text(attributes, "title", "chapter"),
         language=_field(attributes, "translatedLanguage", str, "chapter"),
         publish_date=_parse_datetime(_optional_text(attributes, "publishAt", "chapter")),
+        external_url=_optional_text(attributes, "externalUrl", "chapter"),
+        group_ids=_group_ids(raw),
     )
 
 
@@ -346,7 +367,9 @@ class MangaDexClient:
             status = response.status_code
             if status == 429:
                 delay = self._rate_limit_delay(response)
-                if rate_limit_retries >= MAX_RATE_LIMIT_RETRIES or delay > MAX_RATE_LIMIT_DELAY_SECONDS:
+                # Rate-limit headers count whole seconds, so a reset time read against a fractional clock
+                # can come out up to a second over a delay MangaDex meant to be within the cap.
+                if rate_limit_retries >= MAX_RATE_LIMIT_RETRIES or math.floor(delay) > MAX_RATE_LIMIT_DELAY_SECONDS:
                     logger.warning("MangaDex rate limit on %s persisted (retry delay %.1f s)", path, delay)
                     raise MangaDexUnavailableError(f"MangaDex rate limit on {path}")
                 rate_limit_retries += 1
@@ -451,13 +474,14 @@ class MangaDexClient:
             f"/manga/{_segment(manga_id)}", params, lambda payload: _parse_manga(_entity(payload, "manga"))
         )
 
-    async def get_chapters(self, manga_id: str, language: str) -> list[ChapterMeta]:
+    async def _chapter_feed(self, manga_id: str, language: str, external: bool) -> list[ChapterMeta]:
         path = f"/manga/{_segment(manga_id)}/feed"
         chapters: list[ChapterMeta] = []
         offset = 0
         while True:
             params: list[tuple[str, Any]] = [
                 ("translatedLanguage[]", language),
+                ("includeExternalUrl", 1 if external else 0),
                 ("offset", offset),
                 ("limit", CHAPTER_PAGE_SIZE),
                 ("order[volume]", "asc"),
@@ -472,10 +496,31 @@ class MangaDexClient:
                     _total(payload, "chapter feed"),
                 ),
             )
-            chapters.extend(page)
+            # Checked here too, so a response that ignores the filter cannot mix the two kinds.
+            chapters.extend(chapter for chapter in page if (chapter.external_url is not None) == external)
             offset += len(page)
             if not page or offset >= total:
                 return chapters
+
+    async def get_chapters(self, manga_id: str, language: str) -> list[ChapterMeta]:
+        return await self._chapter_feed(manga_id, language, external=False)
+
+    async def get_external_chapters(self, manga_id: str, language: str) -> list[ChapterMeta]:
+        return await self._chapter_feed(manga_id, language, external=True)
+
+    async def count_hosted_chapters(self, manga_id: str, language: str) -> int:
+        params: list[tuple[str, Any]] = [
+            ("translatedLanguage[]", language),
+            ("includeExternalUrl", 0),
+            ("limit", 0),
+            *(("contentRating[]", rating) for rating in ALL_CONTENT_RATINGS),
+        ]
+
+        def parse(payload: Any) -> int:
+            _collection(payload, "chapter feed")
+            return _total(payload, "chapter feed")
+
+        return await self._get_parsed(f"/manga/{_segment(manga_id)}/feed", params, parse)
 
     async def get_covers(self, manga_id: str) -> list[CoverMeta]:
         covers: list[CoverMeta] = []

@@ -207,7 +207,7 @@ async def test_check_now_requested_on_the_web_runs_within_ten_seconds(admin, wor
     (req,) = request_rows()
     expected_scope = None if scope == "library" else str(manga_id)
     assert (req.kind, req.scope, req.state) == (worker_requests.KIND_CHECK_NOW, expected_scope, "pending")
-    assert catalog.feed_requests() == []
+    assert catalog.hosted_feed_requests() == []
 
     await worker.poll_after()
     await until(lambda: request_rows()[0].state == "completed")
@@ -216,7 +216,7 @@ async def test_check_now_requested_on_the_web_runs_within_ten_seconds(admin, wor
     assert finished.updated_at - req.created_at <= CHECK_NOW_LIMIT
     expected = LIBRARY_CHECK_FINISHED_MESSAGE if scope == "library" else MANGA_CHECK_FINISHED_MESSAGE
     assert finished.result_message == expected
-    assert len(catalog.feed_requests()) == 1
+    assert len(catalog.hosted_feed_requests()) == 1
     assert volume_rows(manga_id)["3"].chapter_count == 1
     (job,) = job_rows()
     assert (job.volume_labels, job.state) == (["3"], "queued")

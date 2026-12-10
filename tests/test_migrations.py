@@ -325,3 +325,24 @@ def test_downgrade_restores_a_required_unique_email(upgraded_db):
         _insert_users_without_email(upgraded_db, (5, "third", None))
     with pytest.raises(sqlite3.IntegrityError):
         _insert_users_without_email(upgraded_db, (5, "third", "admin@example.com"))
+
+
+# --- publisher link for external chapters -----------------------------------------
+
+EXTERNAL_PREVIOUS_REVISION = "0004_optional_user_email"
+
+
+def test_upgrade_adds_an_empty_external_chapters_url(upgraded_db):
+    assert "external_chapters_url" in _columns(upgraded_db, "manga")
+    assert _rows(upgraded_db, "SELECT id, external_chapters_url FROM manga ORDER BY id") == [(1, None), (2, None)]
+
+
+def test_downgrade_to_the_previous_revision_drops_the_external_chapters_url(upgraded_db):
+    with closing(sqlite3.connect(upgraded_db)) as connection, connection:
+        connection.execute("UPDATE manga SET external_chapters_url = 'https://publisher.example/1' WHERE id = 1")
+
+    command.downgrade(_alembic_config(upgraded_db), EXTERNAL_PREVIOUS_REVISION)
+
+    assert "external_chapters_url" not in _columns(upgraded_db, "manga")
+    names = ", ".join(MANGA_COLUMNS)
+    assert _rows(upgraded_db, f"SELECT {names} FROM manga ORDER BY id") == MANGA

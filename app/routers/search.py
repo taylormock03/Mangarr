@@ -14,7 +14,7 @@ from fastapi.responses import FileResponse, Response
 from app import MANGADEX_UNAVAILABLE_MESSAGE, STATIC_DIR, render
 from app.constants import MANGA_DETAIL, SEARCH
 from app.dependencies import current_user, get_services, get_settings, is_htmx
-from app.validators import SEARCH_QUERY_MAX, STATUSES, ValidationError
+from app.validators import SEARCH_QUERY_MAX, STATUSES, ValidationError, is_uuid
 from services.errors import MangaDexError
 from services.interfaces import AppServices, SettingsSnapshot, Tag
 from services.library_common import display_title
@@ -26,6 +26,8 @@ router = APIRouter()
 
 SEARCH_RESULTS = "/search/results"
 SEARCH_COVER = "/search/covers/{manga_id}/{file_name}"
+SEARCH_HOSTED = "/search/hosted-chapters/{manga_id}"
+HOSTED_MARKER_TEMPLATE = "search/_hosted_marker.html"
 
 MODES = {"title": "Title", "author": "Author or artist"}
 DEFAULT_MODE = "title"
@@ -69,6 +71,10 @@ class ResultView:
     description: str
     cover_url: str
     library_url: Optional[str]
+    language: str
+    no_hosted_chapters: bool
+    # Set when the search result cannot tell; the result then asks for the marker after the page loads.
+    hosted_check_url: Optional[str]
 
 
 def _unique(values: list[str]) -> tuple[str, ...]:
@@ -115,6 +121,9 @@ def _cover_url(result: SearchResult) -> str:
 
 def _result_view(result: SearchResult, settings: SettingsSnapshot) -> ResultView:
     meta = result.meta
+    language = settings.preferred_language
+    # A language MangaDex does not list has no chapters at all, so it needs no lookup.
+    no_hosted = meta.available_languages is not None and language not in meta.available_languages
     return ResultView(
         mangadex_id=meta.id,
         title=display_title(meta, settings) or meta.id,
@@ -124,6 +133,9 @@ def _result_view(result: SearchResult, settings: SettingsSnapshot) -> ResultView
         description=_snippet(meta.description),
         cover_url=_cover_url(result),
         library_url=MANGA_DETAIL.format(manga_id=result.library_id) if result.in_library else None,
+        language=language,
+        no_hosted_chapters=no_hosted,
+        hosted_check_url=None if no_hosted else SEARCH_HOSTED.format(manga_id=quote(meta.id, safe="")),
     )
 
 
@@ -303,3 +315,30 @@ async def search_cover(
     if path is None or not path.is_file():
         return FileResponse(PLACEHOLDER_COVER, media_type="image/svg+xml")
     return FileResponse(path)
+
+
+@router.get(
+    SEARCH_HOSTED,
+    summary="Hosted chapters marker",
+    description=(
+        "Loaded by each search result after the results appear, so users can see before adding a manga that "
+        "MangaDex hosts none of its chapters in the preferred language, for example when they are only "
+        "published on the publisher's site."
+    ),
+)
+async def search_hosted_chapters(
+    request: Request,
+    manga_id: str = PathParam(description="MangaDex_ID of the manga a search result shows."),
+    services: AppServices = Depends(get_services),
+    settings: SettingsSnapshot = Depends(get_settings),
+) -> Response:
+    if not is_uuid(manga_id):
+        return Response(status_code=404)
+    language = settings.preferred_language
+    try:
+        count = await services.mangadex_client.count_hosted_chapters(manga_id, language)
+    except MangaDexError as exc:
+        # The marker is a hint; without an answer the result simply shows none.
+        _log_mangadex_failure(request, exc)
+        return Response("")
+    return render(request, HOSTED_MARKER_TEMPLATE, {"no_hosted_chapters": count == 0, "language": language})

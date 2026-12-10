@@ -15,7 +15,7 @@ from app.validators import ValidationError, validate_mangadex_ref
 from models.models import Chapter, Manga, Volume, WorkerRequest
 from services import worker_requests
 from services.database_utils import run_write, session_scope
-from services.errors import MangaDexNotFoundError, NotFoundError
+from services.errors import MangaDexError, MangaDexNotFoundError, NotFoundError
 from services.interfaces import (
     ChapterMeta,
     DownloadQueueProtocol,
@@ -27,6 +27,7 @@ from services.library_common import (
     VolumeData,
     default_folder_name,
     display_title,
+    external_chapters_url,
     group_chapters,
     manga_folder,
     save_main_cover,
@@ -118,6 +119,17 @@ def _find_existing(mangadex_id: str, session_factory: Optional[sessionmaker]) ->
 def _unique_chapters(chapters: Iterable[ChapterMeta]) -> list[ChapterMeta]:
     # Offset paging can return a chapter twice when MangaDex adds one mid-fetch.
     return list({chapter.id: chapter for chapter in chapters}.values())
+
+
+async def _external_chapters(
+    client: MangaDexClientProtocol, mangadex_id: str, language: str
+) -> Optional[list[ChapterMeta]]:
+    # Only feeds the publisher link, so a failure must not stop the add.
+    try:
+        return await client.get_external_chapters(mangadex_id, language)
+    except MangaDexError as exc:
+        logger.warning("External chapters of manga %s could not be fetched: %s", mangadex_id, exc)
+        return None
 
 
 def _manga_fields(
@@ -253,7 +265,9 @@ async def add_manga(
     except MangaDexNotFoundError:
         return AddResult(OUTCOME_NOT_FOUND, mangadex_id)
 
+    external = await _external_chapters(client, mangadex_id, language)
     fields = _manga_fields(mangadex_id, meta, _user_id(user), settings)
+    fields["external_chapters_url"] = external_chapters_url(external) if external else None
     volumes = group_chapters(_unique_chapters(chapters))
     root = _library_root(settings)
     try:

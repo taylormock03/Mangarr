@@ -20,6 +20,16 @@ from services.mangadex_client import (
     MangaDexClient,
 )
 from tests.fakes import MangaDexMock, mangadex_collection, mangadex_entity, mangadex_error
+from tests.fixtures.mangadex_feeds import (
+    HOSTED_2_2,
+    HOSTED_GROUP_ID,
+    HOSTED_ONE_PIECE,
+    MANGA_UP_FEED,
+    MANGA_UP_FIRST_URL,
+    MANGA_UP_GROUP_ID,
+    MANGA_UP_MANGA_ID,
+    feed_route,
+)
 
 MANGA_ID = "11111111-1111-1111-1111-111111111111"
 COVER_FILE = "cover.png"
@@ -329,3 +339,97 @@ async def test_unsafe_thumbnail_requests_give_no_path_without_calling_mangadex(
     assert await cache.get_thumbnail(manga_id, file_name) is None
     assert mock.requests == []
     assert _cached_files(tmp_dir) == []
+
+
+# --- external chapters -----------------------------------------------------------
+
+
+def _feed_params(mock, manga_id):
+    return [request.url.params for request in mock.requests_to(f"/manga/{manga_id}/feed")]
+
+
+async def test_the_chapter_feed_asks_mangadex_to_leave_out_external_chapters(make_client):
+    client, mock = make_client({("GET", f"/manga/{MANGA_ID}/feed"): mangadex_collection([])})
+
+    await client.get_chapters(MANGA_ID, "en")
+
+    (params,) = _feed_params(mock, MANGA_ID)
+    assert params["includeExternalUrl"] == "0"
+
+
+async def test_external_chapters_in_the_feed_are_not_returned_as_chapters(make_client):
+    # Served whatever the query says, as an older API or a cache might.
+    client, _ = make_client(
+        {("GET", f"/manga/{MANGA_UP_MANGA_ID}/feed"): mangadex_collection(MANGA_UP_FEED, limit=500)}
+    )
+
+    assert await client.get_chapters(MANGA_UP_MANGA_ID, "en") == []
+
+
+async def test_external_chapters_are_fetched_with_their_link_and_groups(make_client):
+    client, mock = make_client(
+        {("GET", f"/manga/{MANGA_UP_MANGA_ID}/feed"): feed_route([*MANGA_UP_FEED, HOSTED_2_2])}
+    )
+
+    chapters = await client.get_external_chapters(MANGA_UP_MANGA_ID, "en")
+
+    (params,) = _feed_params(mock, MANGA_UP_MANGA_ID)
+    assert params["includeExternalUrl"] == "1"
+    assert [chapter.id for chapter in chapters] == [item["id"] for item in MANGA_UP_FEED]
+    assert chapters[0].external_url == MANGA_UP_FIRST_URL
+    assert {chapter.group_ids for chapter in chapters} == {(MANGA_UP_GROUP_ID,)}
+
+
+async def test_hosted_chapters_are_counted_without_fetching_them(make_client):
+    feed = [HOSTED_ONE_PIECE, *MANGA_UP_FEED, HOSTED_2_2]
+    client, mock = make_client({("GET", f"/manga/{MANGA_ID}/feed"): feed_route(feed)})
+
+    count = await client.count_hosted_chapters(MANGA_ID, "en")
+
+    (params,) = _feed_params(mock, MANGA_ID)
+    assert params["limit"] == "0"
+    assert params["includeExternalUrl"] == "0"
+    assert params.get_list("translatedLanguage[]") == ["en"]
+    assert count == 2
+
+
+async def test_hosted_chapters_carry_their_scanlation_groups(make_client):
+    client, _ = make_client({("GET", f"/manga/{MANGA_ID}/feed"): feed_route([HOSTED_ONE_PIECE])})
+
+    (chapter,) = await client.get_chapters(MANGA_ID, "en")
+
+    assert chapter.id == HOSTED_ONE_PIECE["id"]
+    assert chapter.external_url is None
+    assert chapter.group_ids == (HOSTED_GROUP_ID,)
+
+
+async def test_a_chapter_with_a_malformed_relationship_raises_a_data_error(make_client):
+    item = {**HOSTED_ONE_PIECE, "relationships": ["not an object"]}
+    client, _ = make_client({("GET", f"/manga/{MANGA_ID}/feed"): mangadex_collection([item])})
+
+    with pytest.raises(MangaDexDataError):
+        await client.get_chapters(MANGA_ID, "en")
+
+
+@pytest.mark.parametrize(
+    ("languages", "expected"),
+    [(["ja", "en"], ("ja", "en")), (None, None), ("missing", None)],
+)
+async def test_available_languages_are_read_from_the_manga(make_client, languages, expected):
+    data = _manga()
+    if languages != "missing":
+        data["attributes"]["availableTranslatedLanguages"] = languages
+    client, _ = make_client({("GET", f"/manga/{MANGA_ID}"): mangadex_entity(data)})
+
+    meta = await client.get_manga(MANGA_ID)
+
+    assert meta.available_languages == expected
+
+
+async def test_available_languages_of_the_wrong_type_raise_a_data_error(make_client):
+    data = _manga()
+    data["attributes"]["availableTranslatedLanguages"] = "en"
+    client, _ = make_client({("GET", f"/manga/{MANGA_ID}"): mangadex_entity(data)})
+
+    with pytest.raises(MangaDexDataError):
+        await client.get_manga(MANGA_ID)

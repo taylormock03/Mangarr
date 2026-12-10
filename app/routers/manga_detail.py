@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 from datetime import datetime
+from pathlib import Path as FilePath, PurePosixPath
 from typing import Any, Optional
 
 from fastapi import APIRouter, Depends, Path, Query, Request
-from fastapi.responses import Response
+from fastapi.responses import FileResponse, Response
 from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
@@ -14,6 +15,7 @@ from app import constants, error_response, render
 from app.dependencies import current_user, get_db, get_settings, is_htmx
 from app.routers.library_dashboard import LIBRARY_COVER
 from app.validators import CUSTOM_TITLE_MAX, is_uuid
+from config.paths import UnsafePathError, safe_join
 from models.models import Chapter, DownloadJob, Manga, User, UserMangaHistory, Volume, utc_now
 from services.database_utils import run_write
 from services.download_manager import ACTIVE_STATES
@@ -47,12 +49,22 @@ PARTS_TEMPLATE = "manga/_parts.html"
 
 MANGA_NOT_FOUND_MESSAGE = "That manga is not in the Library."
 VOLUME_NOT_FOUND_MESSAGE = "That volume is not part of this manga."
+VOLUME_FILE_NOT_FOUND_MESSAGE = "That volume has no file in the Library."
 
 MANGADEX_TITLE_URL = "https://mangadex.org/title/{mangadex_id}"
 _MANGADEX_URL_PREFIX = "https://mangadex.org/"
 
 FORMAT_LABELS = {"epub": "EPUB", "cbz": "CBZ", "pdf": "PDF", "mobi": "MOBI", "azw3": "AZW3"}
 FORMAT_CHOICES = tuple(value for value in FORMAT_LABELS if value in NATIVE_FORMATS | CONVERTED_FORMATS)
+# By file suffix, so the browser offers a matching reader app; unknown suffixes are sent as plain bytes.
+EBOOK_MEDIA_TYPES = {
+    ".epub": "application/epub+zip",
+    ".cbz": "application/vnd.comicbook+zip",
+    ".pdf": "application/pdf",
+    ".mobi": "application/x-mobipocket-ebook",
+    ".azw3": "application/vnd.amazon.ebook",
+}
+DEFAULT_MEDIA_TYPE = "application/octet-stream"
 FILE_STATE_LABELS = {
     "missing": "Missing",
     "queued": "Queued",
@@ -122,6 +134,17 @@ def _in_language(settings: SettingsSnapshot) -> Any:
 
 def _not_found(request: Request, message: str = MANGA_NOT_FOUND_MESSAGE) -> Response:
     return error_response(request, 404, message, title="Not found")
+
+
+def _library_file(library_root: str, file_path: Optional[str]) -> Optional[FilePath]:
+    # An unset Library_Root would otherwise resolve against the current directory.
+    if not file_path or not library_root.strip():
+        return None
+    try:
+        path = safe_join(library_root, file_path)
+    except UnsafePathError:
+        return None
+    return path if path.is_file() else None
 
 
 def _page_context(db: Session, manga: Manga, settings: SettingsSnapshot) -> dict[str, Any]:
@@ -258,3 +281,35 @@ def volume_chapters(
         "unknown_label": UNKNOWN_VOLUME_LABEL,
     }
     return render(request, CHAPTERS_TEMPLATE if is_htmx(request) else CHAPTERS_PAGE_TEMPLATE, context)
+
+
+@router.get(
+    constants.MANGA_VOLUME_FILE,
+    summary="Save a volume's file to the device",
+    description=(
+        "Used by the Save to device button of a volume on a manga's page, so a signed-in user can keep a "
+        "copy of the volume's ebook file from the Library on their own device and read it outside Mangarr."
+    ),
+)
+def volume_file(
+    request: Request,
+    manga_id: int = Path(description="Library id of the manga the volume belongs to."),
+    volume_id: int = Path(description="Library id of the volume whose file is saved."),
+    db: Session = Depends(get_db),
+    settings: SettingsSnapshot = Depends(get_settings),
+) -> Response:
+    manga = db.get(Manga, manga_id)
+    if manga is None:
+        return _not_found(request)
+    volume = db.get(Volume, volume_id)
+    if volume is None or volume.manga_id != manga_id:
+        return _not_found(request, VOLUME_NOT_FOUND_MESSAGE)
+    path = _library_file(settings.library_root, volume.file_path)
+    if path is None:
+        # So the page, once reloaded, shows the file as not found instead of offering it again.
+        refresh_file_states(manga)
+        return _not_found(request, VOLUME_FILE_NOT_FOUND_MESSAGE)
+    # The stored name, since a symlink inside the Library_Root resolves to a different one.
+    name = PurePosixPath(volume.file_path).name
+    media_type = EBOOK_MEDIA_TYPES.get(PurePosixPath(name).suffix.lower(), DEFAULT_MEDIA_TYPE)
+    return FileResponse(path, media_type=media_type, filename=name)

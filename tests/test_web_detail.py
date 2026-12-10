@@ -1,4 +1,5 @@
-"""Manga detail page: content, cover layout, chapter expansion, view history, file-not-found refresh and 404s."""
+"""Manga detail page: content, cover layout, chapter expansion, view history, file-not-found refresh,
+saving volume files to the device and 404s."""
 from __future__ import annotations
 
 import re
@@ -8,11 +9,12 @@ from datetime import datetime, timedelta
 from html.parser import HTMLParser
 from pathlib import Path
 from typing import Callable, Optional
+from urllib.parse import unquote
 
 import pytest
 from sqlalchemy import select
 
-from app.constants import MANGA_DETAIL
+from app.constants import MANGA_DETAIL, MANGA_VOLUME_FILE
 from app.routers.library_dashboard import LIBRARY_COVER
 from app.routers.downloads import JOBS_CHANGED_EVENT
 from app.routers.library_manage import MANGA_CHANGED_EVENT
@@ -20,10 +22,11 @@ from app.routers.manga_detail import (
     MANGA_DETAIL_PARTS,
     MANGA_NOT_FOUND_MESSAGE,
     MANGA_VOLUME_CHAPTERS,
+    VOLUME_FILE_NOT_FOUND_MESSAGE,
     VOLUME_NOT_FOUND_MESSAGE,
 )
 from models.models import AppSettings, Chapter, DownloadJob, Manga, UserMangaHistory, Volume, utc_now
-from tests.fixtures.web import STANDARD
+from tests.fixtures.web import ADMIN, STANDARD
 
 HTMX = {"HX-Request": "true"}
 FRONTEND = Path(__file__).resolve().parents[1] / "frontend"
@@ -849,3 +852,137 @@ def test_the_detail_cover_keeps_a_fixed_width_beside_the_details(web_client, add
     # The grid tiles of the dashboard and search pages still fill their cells.
     assert winning_width(["cover"]) == "100%"
 
+
+# Saving a volume file to the device
+
+def file_url(manga_id: int, volume_id: int) -> str:
+    return MANGA_VOLUME_FILE.format(manga_id=manga_id, volume_id=volume_id)
+
+
+def attachment_name(header: str) -> str:
+    kind, _, parameter = header.partition(";")
+    assert kind == "attachment"
+    key, _, value = parameter.strip().partition("=")
+    if key == "filename*":
+        charset, _, encoded = value.partition("''")
+        return unquote(encoded, encoding=charset)
+    assert key == "filename"
+    return value.strip('"')
+
+
+def save_links(page: Node, volume_id: int) -> list[Node]:
+    actions = page.find(tag("div", id=f"volume-{volume_id}-actions"))
+    return actions.find_all(lambda node: node.tag == "a" and node.text == "Save to device")
+
+
+@pytest.fixture
+def downloaded_volume(add_manga, library_root, db_session_factory):
+    (library_root / "Blue Sky").mkdir()
+    (library_root / "Blue Sky" / "Blue Sky Vol. 1.epub").write_bytes(b"epub bytes")
+    manga_id = add_manga(
+        volumes=[{"volume_label": "1", "sort_key": 1.0, "file_state": "downloaded",
+                  "file_path": "Blue Sky/Blue Sky Vol. 1.epub", "file_format": "epub"}],
+    )
+    return manga_id, volume_ids(db_session_factory, manga_id)["1"]
+
+
+@pytest.mark.parametrize("role", [ADMIN, STANDARD])
+def test_a_signed_in_user_saves_the_volume_file(web_client, downloaded_volume, role):
+    manga_id, volume_id = downloaded_volume
+    response = web_client(role).get(file_url(manga_id, volume_id))
+    assert response.status_code == 200
+    assert response.content == b"epub bytes"
+    assert response.headers["content-type"] == "application/epub+zip"
+    assert attachment_name(response.headers["content-disposition"]) == "Blue Sky Vol. 1.epub"
+
+
+def test_saving_records_no_view(web_client, downloaded_volume, db_session_factory):
+    manga_id, volume_id = downloaded_volume
+    web_client().get(file_url(manga_id, volume_id))
+    assert history(db_session_factory) == []
+
+
+def test_a_volume_without_a_file_gives_404(web_client, add_manga, db_session_factory):
+    manga_id = add_manga(volumes=[{"volume_label": "1", "sort_key": 1.0}])
+    response = web_client().get(file_url(manga_id, volume_ids(db_session_factory, manga_id)["1"]))
+    assert response.status_code == 404
+    assert VOLUME_FILE_NOT_FOUND_MESSAGE in response.text
+    assert file_states(db_session_factory, manga_id) == {"1": "missing"}
+
+
+def test_a_missing_file_gives_404_and_marks_the_volume_not_found(
+    web_client, downloaded_volume, library_root, db_session_factory
+):
+    manga_id, volume_id = downloaded_volume
+    (library_root / "Blue Sky" / "Blue Sky Vol. 1.epub").unlink()
+    response = web_client().get(file_url(manga_id, volume_id))
+    assert response.status_code == 404
+    assert VOLUME_FILE_NOT_FOUND_MESSAGE in response.text
+    assert file_states(db_session_factory, manga_id) == {"1": "file-not-found"}
+
+
+def test_a_stored_path_outside_the_library_root_is_refused(
+    web_client, add_manga, library_root, db_session_factory
+):
+    # The file exists, so only the refusal to look outside the Library_Root keeps it from being sent.
+    (library_root.parent / "Outside.epub").write_bytes(b"secret")
+    manga_id = add_manga(
+        volumes=[{"volume_label": "1", "sort_key": 1.0, "file_path": "../Outside.epub",
+                  "file_format": "epub", "file_state": "downloaded"}],
+    )
+    response = web_client().get(file_url(manga_id, volume_ids(db_session_factory, manga_id)["1"]))
+    assert response.status_code == 404
+    assert b"secret" not in response.content
+    assert file_states(db_session_factory, manga_id) == {"1": "file-not-found"}
+
+
+def test_saving_while_the_library_root_is_unset_gives_404(web_client, downloaded_volume, settings_row):
+    manga_id, volume_id = downloaded_volume
+    settings_row(library_root="")
+    assert web_client().get(file_url(manga_id, volume_id)).status_code == 404
+
+
+def test_saving_an_unknown_or_foreign_volume_gives_404(web_client, downloaded_volume, add_manga, db_session_factory):
+    manga_id, volume_id = downloaded_volume
+    other = add_manga(title="Red Sea", titles={"en": "Red Sea"}, folder_name="Red Sea")
+    client = web_client()
+    for url, message in (
+        (file_url(other, volume_id), VOLUME_NOT_FOUND_MESSAGE),
+        (file_url(manga_id, 999999), VOLUME_NOT_FOUND_MESSAGE),
+        (file_url(999999, volume_id), MANGA_NOT_FOUND_MESSAGE),
+    ):
+        response = client.get(url)
+        assert response.status_code == 404, url
+        assert message in response.text
+
+
+def test_saving_anonymously_is_turned_away(web_client, downloaded_volume):
+    manga_id, volume_id = downloaded_volume
+    web_client()  # A user must exist, or the gate sends everyone to first-run setup.
+    response = web_client(None).get(file_url(manga_id, volume_id), follow_redirects=False)
+    assert response.status_code == 303
+    assert response.headers["location"] == "/sign-in"
+
+
+def test_only_a_volume_with_a_file_offers_saving_to_the_device(web_client, two_volume_manga):
+    manga_id, ids = two_volume_manga
+    page = parse(web_client(STANDARD).get(detail_url(manga_id)).text)
+    [link] = save_links(page, ids["1"])
+    assert link.attrs["href"] == file_url(manga_id, ids["1"])
+    # A plain link, so the browser saves the file instead of HTMX swapping it into the page.
+    assert not any(name.startswith("hx-") for name in link.attrs)
+    assert save_links(page, ids["2"]) == []
+
+
+def test_a_volume_whose_file_is_gone_does_not_offer_saving(web_client, two_volume_manga, library_root):
+    manga_id, ids = two_volume_manga
+    (library_root / "Blue Sky" / "Blue Sky Vol. 1.cbz").unlink()
+    page = parse(web_client().get(detail_url(manga_id)).text)
+    assert save_links(page, ids["1"]) == []
+
+
+def test_refreshed_volumes_keep_the_save_button(web_client, two_volume_manga):
+    manga_id, ids = two_volume_manga
+    response = web_client().get(MANGA_DETAIL_PARTS.format(manga_id=manga_id) + "?volumes_only=true", headers=HTMX)
+    [link] = save_links(parse(response.text), ids["1"])
+    assert link.attrs["href"] == file_url(manga_id, ids["1"])

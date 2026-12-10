@@ -28,6 +28,7 @@ CHECK_NOW_LIBRARY = "/checks/now"
 CHECK_NOW_MANGA = "/checks/now/{manga_id}"
 
 MANGA_DETAIL = "/manga/{manga_id}"
+MANGA_VOLUME_FILE = "/manga/{manga_id}/volumes/{volume_id}/file"
 
 MANAGE_DELETE_MANGA = "/manage/manga/{manga_id}/delete"
 MANAGE_CUSTOM_TITLE = "/manage/manga/{manga_id}/custom-title"

@@ -1,4 +1,4 @@
-"""Manga detail page: content, chapter expansion, view history, file-not-found refresh and 404s."""
+"""Manga detail page: content, cover layout, chapter expansion, view history, file-not-found refresh and 404s."""
 from __future__ import annotations
 
 import re
@@ -26,6 +26,7 @@ from models.models import AppSettings, Chapter, DownloadJob, Manga, UserMangaHis
 from tests.fixtures.web import STANDARD
 
 HTMX = {"HX-Request": "true"}
+FRONTEND = Path(__file__).resolve().parents[1] / "frontend"
 UNKNOWN = "Unknown"
 _VOID_TAGS = {"area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "source", "track", "wbr"}
 
@@ -812,3 +813,39 @@ def test_chapters_of_an_unknown_or_foreign_volume_give_404(web_client, add_manga
         response = client.get(url, headers=headers)
         assert response.status_code == 404, url
         assert message in response.text
+
+
+# Cover layout
+
+_CSS_RULE = re.compile(r"([^{}]+)\{([^{}]*)\}")
+_CSS_COMMENT = re.compile(r"/\*.*?\*/", re.S)
+
+
+def winning_width(classes: list[str]) -> Optional[str]:
+    """The width the page's stylesheets give an element with these classes, ignoring media queries."""
+    links = re.findall(r'href="/static/css/([\w.-]+\.css)"', (FRONTEND / "templates" / "base.html").read_text())
+    assert links, "base.html links no stylesheets"
+    selectors = {f".{name}" for name in classes}
+    width = None
+    # Single-class rules share one specificity, so the last width in link order wins.
+    for name in links:
+        css = _CSS_COMMENT.sub("", (FRONTEND / "static" / "css" / name).read_text(encoding="utf-8"))
+        for rule_selectors, body in _CSS_RULE.findall(css):
+            if not any(part.strip() in selectors for part in rule_selectors.split(",")):
+                continue
+            for declaration in body.split(";"):
+                prop, _, value = declaration.partition(":")
+                if prop.strip() == "width":
+                    width = value.strip()
+    return width
+
+
+def test_the_detail_cover_keeps_a_fixed_width_beside_the_details(web_client, add_manga):
+    page = parse(web_client().get(detail_url(add_manga())).text)
+    cover = page.find(lambda node: node.tag == "img" and node.attrs.get("alt", "").startswith("Cover of"))
+    width = winning_width(cover.attrs["class"].split())
+    # A full-width cover leaves the title and metadata beside it no room at all.
+    assert width is not None and width != "100%"
+    # The grid tiles of the dashboard and search pages still fill their cells.
+    assert winning_width(["cover"]) == "100%"
+

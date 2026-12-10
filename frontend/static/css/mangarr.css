@@ -56,6 +56,12 @@ video {
   background-color: #1e293b;
 }
 
+/* Comes after .cover so its width wins: a cover beside text must not take the full row like a grid tile. */
+.cover-side {
+  width: 12rem;
+  max-width: 100%;
+}
+
 .cover-grid {
   display: grid;
   gap: 1rem;

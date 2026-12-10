@@ -433,3 +433,25 @@ async def test_available_languages_of_the_wrong_type_raise_a_data_error(make_cli
 
     with pytest.raises(MangaDexDataError):
         await client.get_manga(MANGA_ID)
+
+
+async def test_chapter_page_counts_are_read_from_the_feed(make_client):
+    client, _ = make_client({("GET", f"/manga/{MANGA_ID}/feed"): feed_route([HOSTED_ONE_PIECE])})
+    (chapter,) = await client.get_chapters(MANGA_ID, "en")
+    assert chapter.pages == 14
+
+
+async def test_a_chapter_without_a_page_count_has_none(make_client):
+    attributes = {key: value for key, value in HOSTED_ONE_PIECE["attributes"].items() if key != "pages"}
+    item = {**HOSTED_ONE_PIECE, "attributes": attributes}
+    client, _ = make_client({("GET", f"/manga/{MANGA_ID}/feed"): mangadex_collection([item])})
+    (chapter,) = await client.get_chapters(MANGA_ID, "en")
+    assert chapter.pages is None
+
+
+@pytest.mark.parametrize("pages", ["14", True, 14.5, -1])
+async def test_a_page_count_of_the_wrong_type_raises_a_data_error(make_client, pages):
+    item = {**HOSTED_ONE_PIECE, "attributes": {**HOSTED_ONE_PIECE["attributes"], "pages": pages}}
+    client, _ = make_client({("GET", f"/manga/{MANGA_ID}/feed"): mangadex_collection([item])})
+    with pytest.raises(MangaDexDataError):
+        await client.get_chapters(MANGA_ID, "en")

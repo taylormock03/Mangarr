@@ -19,7 +19,8 @@ from app.validators import CUSTOM_TITLE_MAX, is_uuid
 from config.paths import UnsafePathError, safe_join
 from models.models import Chapter, DownloadJob, Manga, User, UserMangaHistory, Volume, utc_now
 from services.database_utils import run_write
-from services.download_manager import ACTIVE_STATES
+from services.download_manager import ACTIVE_STATES, RUNNING_STATES
+from services.download_progress import describe_progress
 from services.file_registration import refresh_file_states
 from services.interfaces import SettingsSnapshot
 from services.library_common import (
@@ -171,6 +172,13 @@ def _page_context(db: Session, manga: Manga, settings: SettingsSnapshot) -> dict
     downloading = db.scalar(
         select(DownloadJob.id).where(DownloadJob.manga_id == manga.id, DownloadJob.state.in_(ACTIVE_STATES)).limit(1)
     )
+    # The worker runs one job at a time, so the oldest running job is the one making progress.
+    running = db.scalar(
+        select(DownloadJob)
+        .where(DownloadJob.manga_id == manga.id, DownloadJob.state.in_(RUNNING_STATES))
+        .order_by(DownloadJob.created_at, DownloadJob.id)
+        .limit(1)
+    )
     return {
         "manga": manga,
         "title": title,
@@ -198,6 +206,7 @@ def _page_context(db: Session, manga: Manga, settings: SettingsSnapshot) -> dict
         "manga_changed_event": MANGA_CHANGED_EVENT,
         "jobs_changed_event": JOBS_CHANGED_EVENT,
         "polling": downloading is not None,
+        "download_progress": describe_progress(running.state, running.progress) if running else None,
         "refresh_seconds": PARTS_REFRESH_SECONDS,
     }
 

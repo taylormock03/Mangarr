@@ -47,12 +47,15 @@ class FakeDownloaderRunner(Recorder):
         result: DownloaderResult | None = None,
         block: bool = False,
         on_run: Callable[..., Any] | None = None,
+        lines: list[str] | None = None,
     ) -> None:
         super().__init__()
         self.result = result or DownloaderResult(returncode=0)
         self.block = block
         # Called with (manga, settings, volume_range), e.g. to write the files a real download would.
         self.on_run = on_run
+        # Handed to the run's on_line callback, as the real runner does with each cleaned output line.
+        self.lines = lines
         self.terminate_count = 0
         self._terminated = False
         self._release: asyncio.Event | None = None
@@ -63,15 +66,24 @@ class FakeDownloaderRunner(Recorder):
         settings: SettingsSnapshot,
         volume_range: tuple[str, str] | None = None,
         group_blacklist: Sequence[str] = (),
+        on_line: Callable[[str], None] | None = None,
     ) -> DownloaderResult:
         self._terminated = False
         self._record(
-            "run", manga=manga, settings=settings, volume_range=volume_range, group_blacklist=group_blacklist
+            "run",
+            manga=manga,
+            settings=settings,
+            volume_range=volume_range,
+            group_blacklist=group_blacklist,
+            has_on_line=on_line is not None,
         )
         if self.on_run is not None:
             outcome = self.on_run(manga, settings, volume_range)
             if inspect.isawaitable(outcome):
                 await outcome
+        if self.lines is not None and on_line is not None:
+            for line in self.lines:
+                on_line(line)
         if self.block and not self._terminated:
             self._release = asyncio.Event()
             await self._release.wait()

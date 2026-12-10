@@ -346,3 +346,42 @@ def test_downgrade_to_the_previous_revision_drops_the_external_chapters_url(upgr
     assert "external_chapters_url" not in _columns(upgraded_db, "manga")
     names = ", ".join(MANGA_COLUMNS)
     assert _rows(upgraded_db, f"SELECT {names} FROM manga ORDER BY id") == MANGA
+
+
+# --- chapter page counts and download progress ------------------------------------
+
+PROGRESS_PREVIOUS_REVISION = "0005_external_chapters"
+
+
+def _insert_chapter_and_job(db_path):
+    with closing(sqlite3.connect(db_path)) as connection, connection:
+        connection.execute(
+            "INSERT INTO chapters (id, manga_id, mangadex_chapter_id, chapter_number, volume_label)"
+            " VALUES (1, 1, '391c1555-36ee-423f-a65d-cb5f8abd5286', '1', '1')"
+        )
+        connection.execute(
+            "INSERT INTO download_jobs (id, manga_id, scope, state, cancel_requested, created_at)"
+            " VALUES (1, 1, 'one', 'queued', 0, '2026-12-01 00:00:00.000000')"
+        )
+
+
+def test_upgrade_adds_empty_page_and_progress_columns(upgraded_db):
+    assert "pages" in _columns(upgraded_db, "chapters")
+    assert "progress" in _columns(upgraded_db, "download_jobs")
+    _insert_chapter_and_job(upgraded_db)
+    assert _rows(upgraded_db, "SELECT id, pages FROM chapters") == [(1, None)]
+    assert _rows(upgraded_db, "SELECT id, progress FROM download_jobs") == [(1, None)]
+
+
+def test_downgrade_to_the_previous_revision_drops_the_page_and_progress_columns(upgraded_db):
+    _insert_chapter_and_job(upgraded_db)
+    with closing(sqlite3.connect(upgraded_db)) as connection, connection:
+        connection.execute("UPDATE chapters SET pages = 14")
+        connection.execute("""UPDATE download_jobs SET progress = '{"phase": "downloading", "done": 3}'""")
+
+    command.downgrade(_alembic_config(upgraded_db), PROGRESS_PREVIOUS_REVISION)
+
+    assert "pages" not in _columns(upgraded_db, "chapters")
+    assert "progress" not in _columns(upgraded_db, "download_jobs")
+    assert _rows(upgraded_db, "SELECT id, chapter_number FROM chapters") == [(1, "1")]
+    assert _rows(upgraded_db, "SELECT id, state FROM download_jobs") == [(1, "queued")]

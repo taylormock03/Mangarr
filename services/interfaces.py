@@ -9,7 +9,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Literal, Protocol, Sequence, runtime_checkable
+from typing import TYPE_CHECKING, Any, Callable, Literal, Protocol, Sequence, runtime_checkable
 
 if TYPE_CHECKING:
     # Type-only so this module never pulls SQLAlchemy models into a process that does not need them.
@@ -60,6 +60,7 @@ class ChapterMeta:
     # Set when the chapter is published on the publisher's site, which the Downloader cannot fetch.
     external_url: str | None = None
     group_ids: tuple[str, ...] = ()
+    pages: int | None = None
 
 
 @dataclass(frozen=True)
@@ -178,6 +179,8 @@ class DownloaderRunnerProtocol(Protocol):
         volume_range: tuple[str, str] | None = None,
         # Scanlation group ids the Downloader skips for this run only.
         group_blacklist: Sequence[str] = (),
+        # Called with each cleaned line of Downloader output, e.g. to track progress.
+        on_line: Callable[[str], None] | None = None,
     ) -> DownloaderResult: ...
 
     def terminate(self) -> None: ...

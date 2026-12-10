@@ -225,6 +225,8 @@ class UpdateChecker:
                 # MangaDex often assigns a volume to chapters after release; that can create a new volume.
                 if _label(existing.volume_label) != label:
                     existing.volume_label = label
+                if item.pages is not None and existing.pages != item.pages:
+                    existing.pages = item.pages
                 continue
             chapter = Chapter(
                 manga_id=record.id,
@@ -234,6 +236,7 @@ class UpdateChecker:
                 volume_label=label,
                 language=item.language,
                 publish_date=item.publish_date,
+                pages=item.pages,
             )
             session.add(chapter)
             stored[item.id] = chapter

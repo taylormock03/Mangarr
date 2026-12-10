@@ -12,6 +12,7 @@ from app import constants, render
 from app.dependencies import get_db
 from models.models import DownloadJob, Manga, utc_now
 from services.download_manager import ACTIVE_STATES, STATE_FAILED
+from services.download_progress import describe_progress
 from services.worker_status import get_worker_status
 
 router = APIRouter()
@@ -52,6 +53,7 @@ def _job_rows(db: Session, active: bool) -> list[dict[str, Any]]:
             "updated_at": job.updated_at,
             "can_cancel": job.state in ACTIVE_STATES and not job.cancel_requested,
             "can_retry": job.state == STATE_FAILED,
+            "progress": describe_progress(job.state, job.progress),
         }
         for job, title in db.execute(query).all()
     ]

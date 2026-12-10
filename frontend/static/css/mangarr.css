@@ -80,6 +80,18 @@ video {
   overflow-x: auto;
 }
 
+/* Native <progress> keeps the indeterminate state and the accessible value without any script. */
+.download-progress {
+  display: block;
+  width: 100%;
+  height: 0.5rem;
+  border-radius: 9999px;
+  accent-color: #3b82f6;
+}
+/* A failed or cancelled job keeps its bar, greyed so it does not read as still running. */
+.download-progress[data-stopped] {
+  accent-color: #64748b;
+}
 .notification-enter {
   animation: notification-in 150ms ease-out;
 }

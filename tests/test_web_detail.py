@@ -693,7 +693,7 @@ def test_a_download_change_refreshes_only_the_volumes(web_client, two_volume_man
     assert response.status_code == 200
     parts = oob_parts(response.text)
     volume_parts = {f"volume-{ids[label]}-{kind}" for label in ("1", "2") for kind in ("facts", "actions")}
-    assert set(parts) == volume_parts | {DOWNLOAD_POLL_ID}
+    assert set(parts) == volume_parts | {DOWNLOAD_PROGRESS_ID, DOWNLOAD_POLL_ID}
     assert "Queued" in parts[f"volume-{ids['2']}-facts"].text
     assert "Downloaded" in parts[f"volume-{ids['1']}-facts"].text
     assert "Delete file" in parts[f"volume-{ids['1']}-actions"].text
@@ -1030,3 +1030,84 @@ def test_refreshed_volumes_keep_the_save_button(web_client, two_volume_manga):
     response = web_client().get(MANGA_DETAIL_PARTS.format(manga_id=manga_id) + "?volumes_only=true", headers=HTMX)
     [link] = save_links(parse(response.text), ids["1"])
     assert link.attrs["href"] == file_url(manga_id, ids["1"])
+
+
+# Download progress at the top of the volume list
+
+DOWNLOAD_PROGRESS_ID = "manga-download-progress"
+
+
+def add_job_with_progress(factory, manga_id: int, state: str, progress: dict, created_at: datetime) -> int:
+    with factory() as session:
+        job = DownloadJob(
+            manga_id=manga_id,
+            scope="one",
+            volume_labels=["2"],
+            state=state,
+            progress=progress,
+            created_at=created_at,
+        )
+        session.add(job)
+        session.commit()
+        return job.id
+
+
+def _downloading(done: int, total: Optional[int]) -> dict:
+    return {"phase": "downloading", "done": done, "total": total, "paused": False}
+
+
+def download_progress(node: Node) -> Node:
+    (wrapper,) = node.find_all(lambda child: child.attrs.get("id") == DOWNLOAD_PROGRESS_ID)
+    return wrapper
+
+
+def test_the_running_download_shows_one_bar_above_the_volumes(web_client, two_volume_manga, db_session_factory):
+    manga_id, _ = two_volume_manga
+    add_job_with_progress(db_session_factory, manga_id, "downloading", _downloading(312, 840), datetime(2024, 1, 1))
+    add_job_with_progress(db_session_factory, manga_id, "queued", _downloading(5, 10), datetime(2024, 1, 2))
+
+    page = parse(web_client().get(detail_url(manga_id)).text)
+
+    [bar] = page.find_all(tag("progress"))
+    assert bar.attrs["value"] == "37"
+    assert bar.attrs["aria-label"] == "Progress of Blue Sky"
+    section = page.find(tag("section", **{"aria-labelledby": "volumes-heading"}))
+    order = [child.attrs.get("id") or child.tag for child in section.children]
+    assert order.index(DOWNLOAD_PROGRESS_ID) < order.index("ul")
+    assert download_progress(section).find_all(tag("progress")) == [bar]
+    assert "312 of 840 pages" in download_progress(section).text
+
+
+def test_the_volume_refresh_replaces_the_bar(web_client, two_volume_manga, db_session_factory):
+    manga_id, _ = two_volume_manga
+    add_job_with_progress(db_session_factory, manga_id, "downloading", _downloading(12, None), datetime(2024, 1, 1))
+
+    response = web_client().get(MANGA_DETAIL_PARTS.format(manga_id=manga_id) + "?volumes_only=true", headers=HTMX)
+
+    wrapper = download_progress(parse(response.text))
+    assert wrapper.attrs["hx-swap-oob"] == "true"
+    [bar] = wrapper.find_all(tag("progress"))
+    assert "value" not in bar.attrs
+    assert "12 pages" in wrapper.text
+
+
+@pytest.mark.parametrize("state", ["completed", "failed", "cancelled"])
+def test_the_bar_goes_away_when_no_job_is_running(web_client, two_volume_manga, db_session_factory, state):
+    manga_id, _ = two_volume_manga
+    add_job_with_progress(db_session_factory, manga_id, state, _downloading(30, 40), datetime(2024, 1, 1))
+
+    response = web_client().get(MANGA_DETAIL_PARTS.format(manga_id=manga_id) + "?volumes_only=true", headers=HTMX)
+
+    wrapper = download_progress(parse(response.text))
+    assert wrapper.attrs["hx-swap-oob"] == "true"
+    assert wrapper.children == [] and wrapper.text == ""
+
+
+def test_a_queued_job_shows_no_bar(web_client, two_volume_manga, db_session_factory):
+    manga_id, _ = two_volume_manga
+    add_job_with_progress(db_session_factory, manga_id, "queued", _downloading(5, 10), datetime(2024, 1, 1))
+
+    page = parse(web_client().get(detail_url(manga_id)).text)
+
+    assert page.find_all(tag("progress")) == []
+    assert download_progress(page).children == []

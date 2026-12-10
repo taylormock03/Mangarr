@@ -1,0 +1,12 @@
+{#
+  Bar of this manga's running download, at the top of the volume list.
+  Replaced by every parts refresh, so it goes away once the job has ended.
+  Context: `download_progress` (a ProgressView or None), `title`, optional `oob`.
+#}
+<div id="manga-download-progress" class="mt-3"{% if oob is defined and oob %} hx-swap-oob="true"{% endif %}>
+  {%- if download_progress %}
+  {%- with progress = download_progress, progress_name = title %}
+  {% include "partials/_download_progress_bar.html" %}
+  {%- endwith %}
+  {%- endif %}
+</div>

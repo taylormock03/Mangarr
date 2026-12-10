@@ -3,16 +3,19 @@ import asyncio
 import logging
 import os
 import signal
+import sqlite3
 import sys
+import time
 from datetime import datetime
 from pathlib import Path
 
 import pytest
 from sqlalchemy import select
 
-from models.models import AppSettings, DownloadJob, Manga, Volume, utc_now
+from models.models import AppSettings, Chapter, DownloadJob, Manga, Volume, utc_now
 from services.database_utils import session_scope
 from services.download_manager import TIMEOUT_MESSAGE, DownloadManager
+from services.download_progress import ProgressTracker, describe_progress
 from services.downloader_launcher import FALLBACK_WARNING
 from services.downloader_runner import DOWNLOAD_TIMEOUT_SECONDS, LAUNCHER_PATH, DownloaderRunner
 from services.errors import (
@@ -31,6 +34,15 @@ from tests.fakes import (
     FakeFileRegistrar,
     FakeMangaDexClient,
     make_settings,
+)
+from tests.fixtures.downloader_lines import (
+    FETCHING_CHAPTERS,
+    GETTING_IMAGES,
+    PAGE_1,
+    PAGE_2,
+    PAGE_3,
+    RATE_LIMITED,
+    VOLUME_1_DONE,
 )
 
 MANGADEX_ID = "0aea9f43-d4a9-4bf7-bebc-550a512f9b95"
@@ -791,3 +803,304 @@ async def test_a_cancel_during_the_external_lookup_cancels_the_job(db_session_fa
     assert await asyncio.wait_for(_run_next(manager, ctx), 5) == (job_id, "cancelled")
 
     assert downloader.calls_to("run") == []
+
+
+# --- Downloader output for progress --------------------------------------------
+
+
+async def test_the_runner_hands_each_downloader_line_to_the_callback(subprocess_recorder, library):
+    subprocess_recorder.queue(
+        stderr=(
+            b"\x1b[32m[INFO] Fetching all chapters...\x1b[0m\r\n"
+            b"[INFO] Downloading [Group A] Chapter. 1 page 1\r"
+            b"\r\n"
+            b"[INFO] Downloading [Group A] Chapter. 1 page 2"
+        )
+    )
+    runner = DownloaderRunner(program="mangadex-downloader")
+    seen = []
+
+    result = await runner.run(_manga(), make_settings(library_root=str(library)), on_line=seen.append)
+
+    assert result.returncode == 0
+    assert seen == [
+        "[INFO] Fetching all chapters...",
+        "[INFO] Downloading [Group A] Chapter. 1 page 1",
+        "[INFO] Downloading [Group A] Chapter. 1 page 2",
+    ]
+
+
+async def test_a_failing_line_callback_does_not_fail_the_download(subprocess_recorder, library, caplog):
+    subprocess_recorder.queue(stderr=b"one\ntwo\nthree\n")
+    runner = DownloaderRunner(program="mangadex-downloader")
+    calls = []
+
+    def broken(line):
+        calls.append(line)
+        raise RuntimeError("progress went wrong")
+
+    with caplog.at_level(logging.ERROR, logger="services.downloader_runner"):
+        result = await runner.run(_manga(), make_settings(library_root=str(library)), on_line=broken)
+
+    assert result.returncode == 0
+    assert calls == ["one"]
+    assert [r.getMessage() for r in caplog.records] == ["Could not process a line of Downloader output"]
+
+
+async def test_the_error_tail_is_kept_with_a_line_callback(subprocess_recorder, library):
+    subprocess_recorder.queue(returncode=1, stderr=b"[INFO] Downloading x page 1\n[ERROR] Chapter not found\n")
+    runner = DownloaderRunner(program="mangadex-downloader")
+    seen = []
+
+    result = await runner.run(_manga(), make_settings(library_root=str(library)), on_line=seen.append)
+
+    assert result.returncode == 1
+    assert result.error_output == "[INFO] Downloading x page 1\n[ERROR] Chapter not found"
+    assert seen == ["[INFO] Downloading x page 1", "[ERROR] Chapter not found"]
+
+
+# --- Download progress ---------------------------------------------------------
+
+PROGRESS_VOLUMES = {"1": ("missing", None), "2": ("missing", None)}
+
+
+def _seed_chapters(factory, manga_id, *chapters):
+    """Store chapters as ``(volume_label, chapter_number, pages)``."""
+    with session_scope(factory) as session:
+        for label, number, pages in chapters:
+            session.add(
+                Chapter(
+                    manga_id=manga_id,
+                    mangadex_chapter_id=f"chapter-{label}-{number}",
+                    volume_label=label,
+                    chapter_number=number,
+                    pages=pages,
+                    language="en",
+                )
+            )
+
+
+def _seed_progress_manga(factory, library, **fields):
+    manga_id = _seed(factory, library, PROGRESS_VOLUMES, **fields)
+    _seed_chapters(factory, manga_id, ("1", "1", 10), ("2", "2", 6))
+    return manga_id
+
+
+def _spy_on_progress_writes(manager):
+    writes = []
+    write = manager._write_progress
+
+    def spy(job_id, progress):
+        writes.append(progress)
+        write(job_id, progress)
+
+    manager._write_progress = spy
+    return writes
+
+
+class TickingClock(FakeClock):
+    """Moves 5 seconds on every reading, so no progress write is held back."""
+
+    def now(self):
+        self.advance(5)
+        return super().now()
+
+
+def _downloading(done, total, paused=False):
+    return {"phase": "downloading", "done": done, "total": total, "paused": paused}
+
+
+async def test_a_download_records_page_progress(db_session_factory, library):
+    manga_id = _seed_progress_manga(db_session_factory, library)
+    manager = DownloadManager(db_session_factory)
+    writes = _spy_on_progress_writes(manager)
+    downloader = FakeDownloaderRunner(lines=[FETCHING_CHAPTERS, GETTING_IMAGES, PAGE_1, PAGE_2, PAGE_3, VOLUME_1_DONE])
+    ctx = _context(manager, downloader=downloader, clock=TickingClock())
+    job_id = await manager.enqueue(manga_id, "one", "1")
+
+    assert await _run_next(manager, ctx) == (job_id, "completed")
+
+    assert [call["has_on_line"] for call in downloader.calls_to("run")] == [True]
+    assert writes == [
+        _downloading(0, None),
+        _downloading(1, 10),
+        _downloading(2, 10),
+        _downloading(3, 10),
+        _downloading(10, 10),
+        _downloading(10, 10),
+    ]
+    assert _job(db_session_factory, job_id).progress == _downloading(10, 10)
+
+
+async def test_progress_writes_are_throttled(db_session_factory, library):
+    manga_id = _seed_progress_manga(db_session_factory, library)
+    manager = DownloadManager(db_session_factory)
+    writes = _spy_on_progress_writes(manager)
+    downloader = FakeDownloaderRunner(lines=[PAGE_1, RATE_LIMITED, PAGE_2, PAGE_3])
+    ctx = _context(manager, downloader=downloader, clock=FakeClock())
+    job_id = await manager.enqueue(manga_id, "one", "1")
+
+    assert await _run_next(manager, ctx) == (job_id, "completed")
+
+    # Page 1 and page 3 come too soon after a write; the pause and its end are written at once.
+    assert writes == [
+        _downloading(0, None),
+        _downloading(1, 10, paused=True),
+        _downloading(2, 10),
+        _downloading(10, 10),
+    ]
+
+
+async def test_a_failed_job_keeps_its_last_progress(db_session_factory, library):
+    manga_id = _seed_progress_manga(db_session_factory, library)
+    manager = DownloadManager(db_session_factory)
+    downloader = FakeDownloaderRunner(
+        result=DownloaderResult(returncode=1, error_output="[ERROR] Chapter not found"),
+        lines=[PAGE_1, PAGE_2, PAGE_3],
+    )
+    ctx = _context(manager, downloader=downloader, clock=FakeClock())
+    job_id = await manager.enqueue(manga_id, "one", "1")
+
+    assert await _run_next(manager, ctx) == (job_id, "failed")
+
+    job = _job(db_session_factory, job_id)
+    assert job.progress == _downloading(3, 10)
+    assert describe_progress(job.state, job.progress).label == "Stopped at 30% (3 of 10 pages)"
+
+
+async def test_a_cancelled_job_keeps_its_last_progress(db_session_factory, library):
+    manga_id = _seed_progress_manga(db_session_factory, library)
+    manager = DownloadManager(db_session_factory, cancel_poll_seconds=0.01)
+
+    def cancel_during_the_run(manga, settings, volume_range):
+        _set_job(db_session_factory, job_id, cancel_requested=True)
+
+    downloader = FakeDownloaderRunner(block=True, on_run=cancel_during_the_run, lines=[PAGE_1, PAGE_2])
+    ctx = _context(manager, downloader=downloader, clock=FakeClock())
+    job_id = await manager.enqueue(manga_id, "one", "1")
+
+    assert await asyncio.wait_for(_run_next(manager, ctx), 5) == (job_id, "cancelled")
+
+    job = _job(db_session_factory, job_id)
+    assert job.progress == _downloading(2, 10)
+    assert describe_progress(job.state, job.progress).label == "Stopped at 20% (2 of 10 pages)"
+
+
+async def test_claim_retry_requeue_and_recovery_clear_progress(db_session_factory, library):
+    manga_id = _seed_progress_manga(db_session_factory, library)
+    manager = DownloadManager(db_session_factory)
+    ctx = _context(manager, clock=FakeClock())
+    job_id = await manager.enqueue(manga_id, "one", "1")
+    stale = _downloading(4, 10)
+
+    _set_job(db_session_factory, job_id, progress=stale)
+    manager.claim_next_job(utc_now())
+    assert _job(db_session_factory, job_id).progress is None
+
+    _set_job(db_session_factory, job_id, progress=stale)
+    manager._requeue(job_id, ctx)
+    assert (_job(db_session_factory, job_id).state, _job(db_session_factory, job_id).progress) == ("queued", None)
+
+    manager.claim_next_job(utc_now())
+    _set_job(db_session_factory, job_id, progress=stale)
+    assert manager.recover_on_startup() == 1
+    assert (_job(db_session_factory, job_id).state, _job(db_session_factory, job_id).progress) == ("queued", None)
+
+    _set_job(db_session_factory, job_id, state="failed", progress=stale)
+    await manager.retry(job_id)
+    assert (_job(db_session_factory, job_id).state, _job(db_session_factory, job_id).progress) == ("queued", None)
+
+
+class ProgressProbeConverter(FakeConverterRunner):
+    """Records the stored job progress at each conversion."""
+
+    def __init__(self, factory):
+        super().__init__()
+        self._factory = factory
+        self.progress_seen = []
+
+    async def convert(self, epub_path, target_format):
+        with session_scope(self._factory) as session:
+            self.progress_seen.extend(session.scalars(select(DownloadJob.progress)))
+        return await super().convert(epub_path, target_format)
+
+
+@pytest.mark.parametrize("scope", ["missing", "convert"])
+async def test_conversion_progress_counts_volumes(db_session_factory, library, scope):
+    names = {"1": f"{FOLDER} Vol. 1.epub", "2": f"{FOLDER} Vol. 2.epub"}
+    if scope == "convert":
+        volumes = {label: ("downloaded", name) for label, name in names.items()}
+        manga_id = _seed(db_session_factory, library, volumes, default_format="mobi")
+    else:
+        manga_id = _seed_progress_manga(db_session_factory, library, default_format="mobi")
+    manager = DownloadManager(db_session_factory)
+    converter = ProgressProbeConverter(db_session_factory)
+    ctx = _context(
+        manager,
+        downloader=FakeDownloaderRunner(on_run=_write_epubs(library, names.values())),
+        converter=converter,
+        registrar=LinkingRegistrar(db_session_factory, library, names),
+        clock=FakeClock(),
+    )
+    job_id = await manager.enqueue(manga_id, scope)
+
+    assert await _run_next(manager, ctx) == (job_id, "completed")
+
+    assert converter.progress_seen == [
+        {"phase": "converting", "done": 0, "total": 2, "current": 1},
+        {"phase": "converting", "done": 1, "total": 2, "current": 2},
+    ]
+
+
+async def test_progress_is_indeterminate_when_no_line_matches(db_session_factory, library):
+    manga_id = _seed_progress_manga(db_session_factory, library)
+    manager = DownloadManager(db_session_factory)
+    downloader = FakeDownloaderRunner(lines=[FETCHING_CHAPTERS, GETTING_IMAGES, "[INFO] Downloading 3 images"])
+    ctx = _context(manager, downloader=downloader, clock=TickingClock())
+    job_id = await manager.enqueue(manga_id, "one", "1")
+
+    assert await _run_next(manager, ctx) == (job_id, "completed")
+
+    progress = _job(db_session_factory, job_id).progress
+    assert progress == _downloading(0, None)
+    assert describe_progress("downloading", progress).percent is None
+
+
+async def test_a_busy_database_skips_the_progress_write_without_waiting(db_session_factory, library, db_path):
+    manga_id = _seed_progress_manga(db_session_factory, library)
+    manager = DownloadManager(db_session_factory)
+    job_id = await manager.enqueue(manga_id, "one", "1")
+    manager.claim_next_job(utc_now())
+    blocker = sqlite3.connect(db_path, isolation_level=None)
+    try:
+        blocker.execute("BEGIN IMMEDIATE")
+        started = time.monotonic()
+        manager._write_progress(job_id, _downloading(3, 10))
+        elapsed = time.monotonic() - started
+    finally:
+        blocker.execute("ROLLBACK")
+        blocker.close()
+
+    assert elapsed < 1
+    assert _job(db_session_factory, job_id).progress is None
+    # The connection is back to waiting for locks, and later writes go through.
+    manager._write_progress(job_id, _downloading(4, 10))
+    assert _job(db_session_factory, job_id).progress == _downloading(4, 10)
+
+
+async def test_a_progress_failure_does_not_fail_the_job(db_session_factory, library, monkeypatch, caplog):
+    manga_id = _seed_progress_manga(db_session_factory, library)
+
+    def broken(self, line):
+        raise RuntimeError("progress went wrong")
+
+    monkeypatch.setattr(ProgressTracker, "feed", broken)
+    manager = DownloadManager(db_session_factory)
+    downloader = FakeDownloaderRunner(lines=[PAGE_1, PAGE_2])
+    ctx = _context(manager, downloader=downloader, clock=FakeClock())
+    job_id = await manager.enqueue(manga_id, "one", "1")
+
+    with caplog.at_level(logging.ERROR, logger="services.download_manager"):
+        assert await _run_next(manager, ctx) == (job_id, "completed")
+
+    assert [r.getMessage() for r in caplog.records] == [f"Could not track the progress of download job {job_id}"]

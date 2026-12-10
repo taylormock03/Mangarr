@@ -223,6 +223,7 @@ def _insert(
                     volume_label=volume.volume_label,
                     language=chapter.language or language,
                     publish_date=chapter.publish_date,
+                    pages=chapter.pages,
                 )
             )
     session.add(manga)

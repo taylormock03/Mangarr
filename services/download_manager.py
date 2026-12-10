@@ -12,12 +12,14 @@ from pathlib import Path
 from typing import Any, Awaitable, Callable, Optional
 
 from sqlalchemy import select, text, update
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.validators import is_uuid
 from config.paths import safe_join
 from models.models import DownloadJob, Manga, Volume, utc_now
-from services.database_utils import read_settings_snapshot, run_write, session_scope
+from services.database_utils import BUSY_TIMEOUT_MS, _is_locked, read_settings_snapshot, run_write, session_scope
+from services.download_progress import ProgressTracker, RunPlan, converting_snapshot, plan_runs
 from services.errors import ConflictError, ConversionError, DownloadError, MangaDexError, NotFoundError
 from services.interfaces import CancelOutcome, DownloaderResult, DownloadScope, SettingsSnapshot
 from services.library_common import is_converted_format, target_format
@@ -47,6 +49,8 @@ FILE_DOWNLOADED = "downloaded"
 CANCEL_POLL_SECONDS = 2.0
 COVER_FORMATS = frozenset({"epub", "mobi", "azw3"})
 TIMEOUT_MESSAGE = "The Downloader ran longer than 120 minutes and was stopped."
+# Often enough for a bar the pages poll every 5 seconds, rare enough to keep writes cheap.
+PROGRESS_WRITE_SECONDS = 3.0
 
 
 def _file_format(volume: Volume) -> str:
@@ -107,6 +111,30 @@ def _downloader_error(result: DownloaderResult) -> Optional[str]:
     if result.returncode is None:
         return result.error_output or "The Downloader stopped without reporting an exit status."
     return result.error_output or f"The Downloader exited with status {result.returncode}."
+
+
+class _ProgressWriter:
+    """Writes a job's progress snapshots, at most once per PROGRESS_WRITE_SECONDS unless forced."""
+
+    def __init__(self, manager: "DownloadManager", job_id: int, ctx: Any) -> None:
+        self._manager = manager
+        self._job_id = job_id
+        self._ctx = ctx
+        self._last: Optional[dict[str, Any]] = None
+        self._last_at: Optional[datetime] = None
+
+    def offer(self, snapshot: dict[str, Any], force: bool = False) -> None:
+        now = DownloadManager._now(self._ctx)
+        if not force:
+            if snapshot == self._last:
+                return
+            # A clock that went back counts as due.
+            elapsed = (now - self._last_at).total_seconds() if self._last_at is not None else None
+            if elapsed is not None and 0 <= elapsed < PROGRESS_WRITE_SECONDS:
+                return
+        self._last = dict(snapshot)
+        self._last_at = now
+        self._manager._write_progress(self._job_id, self._last)
 
 
 class DownloadManager:
@@ -224,6 +252,7 @@ class DownloadManager:
                 state=STATE_QUEUED,
                 error_message=None,
                 cancel_requested=False,
+                progress=None,
                 created_at=now,
                 updated_at=now,
             )
@@ -261,7 +290,7 @@ class DownloadManager:
             job_id = session.execute(
                 update(DownloadJob)
                 .where(DownloadJob.id == oldest, DownloadJob.state == STATE_QUEUED)
-                .values(state=STATE_DOWNLOADING, updated_at=now)
+                .values(state=STATE_DOWNLOADING, progress=None, updated_at=now)
                 .returning(DownloadJob.id)
                 .execution_options(synchronize_session=False)
             ).scalar_one_or_none()
@@ -275,7 +304,7 @@ class DownloadManager:
             lambda s: s.execute(
                 update(DownloadJob)
                 .where(DownloadJob.state.in_(RUNNING_STATES))
-                .values(state=STATE_QUEUED, updated_at=utc_now())
+                .values(state=STATE_QUEUED, progress=None, updated_at=utc_now())
                 .execution_options(synchronize_session=False)
             ).rowcount,
             self._session_factory,
@@ -325,21 +354,37 @@ class DownloadManager:
             return self._finish(job, STATE_FAILED, ctx, "The stored MangaDex ID is not a valid UUID.")
         # None when a cancel cut the lookup short; the loop below then sees the cancel.
         groups = await self._watched(job.id, ctx, self._external_only_groups(manga, settings, ctx)) or ()
+        ranges = self._volume_ranges(job)
+        tracker = ProgressTracker(self._plan_progress(job, settings, ranges))
+        writer = _ProgressWriter(self, job.id, ctx)
+        writer.offer(tracker.snapshot(), force=True)
         error: Optional[str] = None
-        for volume_range in self._volume_ranges(job):
+        for index, volume_range in enumerate(ranges):
             if self._cancel_seen or self._cancel_flag(job.id):
                 self._cancel_seen = True
                 break
+            tracker.start_run(index)
             try:
                 result = await self._watched(
                     job.id,
                     ctx,
-                    ctx.downloader.run(manga, settings, volume_range, group_blacklist=groups),
+                    ctx.downloader.run(
+                        manga,
+                        settings,
+                        volume_range,
+                        group_blacklist=groups,
+                        on_line=self._progress_callback(job.id, tracker, writer),
+                    ),
                     ctx.downloader.terminate,
                 )
             except (DownloadError, ValueError, OSError) as exc:
                 error = str(exc) or exc.__class__.__name__
+                tracker.end_run(success=False)
+                writer.offer(tracker.snapshot(), force=True)
                 break
+            succeeded = result is not None and not result.terminated and _downloader_error(result) is None
+            tracker.end_run(success=succeeded)
+            writer.offer(tracker.snapshot(), force=True)
             if self._cancel_seen:
                 break
             if result.terminated and not result.timed_out:
@@ -363,12 +408,12 @@ class DownloadManager:
         errors: list[str] = []
         if is_converted_format(target):
             self._set_state(job.id, STATE_CONVERTING, ctx)
-            for path in files:
-                if path.suffix.lower() != ".epub":
-                    continue
+            epubs = [path for path in files if path.suffix.lower() == ".epub"]
+            for number, path in enumerate(epubs, start=1):
                 if self._cancel_seen or self._cancel_flag(job.id):
                     self._cancel_seen = True
                     break
+                writer.offer(converting_snapshot(number, len(epubs)), force=True)
                 converted = await self._convert_one(job, manga, settings, ctx, path, target, errors)
                 if converted is None and self._cancel_seen:
                     break
@@ -432,10 +477,12 @@ class DownloadManager:
                 if _file_format(v) != target
             ]
         errors: list[str] = []
-        for label, file_path in linked:
+        writer = _ProgressWriter(self, job.id, ctx)
+        for number, (label, file_path) in enumerate(linked, start=1):
             if self._cancel_seen or self._cancel_flag(job.id):
                 self._cancel_seen = True
                 break
+            writer.offer(converting_snapshot(number, len(linked)), force=True)
             source = safe_join(root, file_path)
             if not source.is_file():
                 errors.append(f"Vol. {label}: file not found")
@@ -484,6 +531,61 @@ class DownloadManager:
         except (ConversionError, OSError) as exc:
             # A missing cover is not worth failing the job; the file stays usable.
             logger.warning("Cover embedding failed for %s: %s", file_path.name, exc)
+
+    # --- progress -----------------------------------------------------------
+
+    def _plan_progress(
+        self, job: DownloadJob, settings: SettingsSnapshot, ranges: list[Optional[tuple[str, str]]]
+    ) -> Optional[list[RunPlan]]:
+        try:
+            with session_scope(self._session_factory) as session:
+                return plan_runs(session, job.manga_id, settings.preferred_language, ranges)
+        except Exception:
+            # Without a plan the bar has no total; the download itself is unaffected.
+            logger.exception("Could not plan the progress of download job %s", job.id)
+            return None
+
+    @staticmethod
+    def _progress_callback(job_id: int, tracker: ProgressTracker, writer: _ProgressWriter) -> Callable[[str], None]:
+        failed = False
+
+        def on_line(line: str) -> None:
+            nonlocal failed
+            if failed:
+                return
+            try:
+                changed, force = tracker.feed(line)
+                if changed:
+                    writer.offer(tracker.snapshot(), force)
+            except Exception:
+                failed = True
+                logger.exception("Could not track the progress of download job %s", job_id)
+
+        return on_line
+
+    def _write_progress(self, job_id: int, progress: Optional[dict[str, Any]]) -> None:
+        """Store a running job's progress in one attempt; never raises."""
+        try:
+            with session_scope(self._session_factory) as session:
+                connection = session.connection()
+                # A busy database skips this cosmetic write instead of holding up cancel checks.
+                connection.exec_driver_sql("PRAGMA busy_timeout=0")
+                try:
+                    session.execute(
+                        update(DownloadJob)
+                        .where(DownloadJob.id == job_id, DownloadJob.state.in_(RUNNING_STATES))
+                        .values(progress=progress)
+                        .execution_options(synchronize_session=False)
+                    )
+                finally:
+                    connection.exec_driver_sql(f"PRAGMA busy_timeout={BUSY_TIMEOUT_MS}")
+        except OperationalError as exc:
+            if _is_locked(exc):
+                logger.debug("Skipped a progress write for download job %s: the database is busy", job_id)
+            else:
+                logger.warning("Could not store the progress of download job %s: %s", job_id, exc)
+        except Exception as exc:
+            logger.warning("Could not store the progress of download job %s: %s", job_id, exc)
 
     # --- helpers ------------------------------------------------------------
 
@@ -643,7 +745,7 @@ class DownloadManager:
             lambda s: s.execute(
                 update(DownloadJob)
                 .where(DownloadJob.id == job_id, DownloadJob.state.in_(RUNNING_STATES))
-                .values(state=STATE_QUEUED, updated_at=now)
+                .values(state=STATE_QUEUED, progress=None, updated_at=now)
                 .execution_options(synchronize_session=False)
             ),
             self._session_factory,

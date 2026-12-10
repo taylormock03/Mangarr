@@ -4,7 +4,8 @@
   (publisher URL and host, or None), `external_only` (no hosted chapters, only external ones), `preferred_language`,
   `chapters_url`, `unknown_label`, `file_state_labels`, `format_labels`, `format_choices`,
   `default_format`, `target_format`, `custom_title_max`, `parts_url`, `manga_changed_event`,
-  `jobs_changed_event`, `polling`, `refresh_seconds`, `csrf_token`.
+  `jobs_changed_event`, `polling`, `download_progress` (bar of the running download, or None),
+  `refresh_seconds`, `csrf_token`.
   Globals: `constants` is the app.constants module.
 #}
 {% extends "base.html" %}
@@ -53,6 +54,7 @@
 
   <section aria-labelledby="volumes-heading" class="mt-6">
     <h2 id="volumes-heading" class="text-lg font-semibold text-white">Volumes</h2>
+    {% include "manga/_download_progress.html" %}
     {% if external_only %}
     <p class="mt-3 rounded-md border border-amber-700 bg-amber-950 px-4 py-3 text-sm text-amber-100" role="status">
       Every chapter in {{ preferred_language }} is published on the publisher's site, so Mangarr cannot download it.

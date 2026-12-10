@@ -148,6 +148,8 @@ class Chapter(Base):
     volume_label = Column(String(50))
     language = Column(String(16))
     publish_date = Column(DateTime)
+    # Page count MangaDex reports, used to size the download progress bar.
+    pages = Column(Integer)
     # Relationships
     manga = relationship("Manga", back_populates="chapters")
 class DownloadJob(Base):
@@ -165,6 +167,8 @@ class DownloadJob(Base):
     # Set by the Web_App when the job was already claimed, so the worker stops it.
     cancel_requested = Column(Boolean, default=False, nullable=False)
     error_message = Column(Text)
+    # Last progress the worker reported; kept after a failure or cancel so users see where it stopped.
+    progress = Column(JSON)
     created_at = Column(DateTime, default=utc_now, nullable=False)
     updated_at = Column(DateTime, default=utc_now, onupdate=utc_now)
     # Relationships

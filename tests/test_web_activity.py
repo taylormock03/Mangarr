@@ -211,6 +211,7 @@ def add_job(
     cancel_requested: bool = False,
     error_message: Optional[str] = None,
     created_at: Optional[datetime] = None,
+    progress: Optional[dict] = None,
 ) -> int:
     created_at = created_at or datetime(2024, 1, 1, 12, 0)
     with session_factory() as session:
@@ -221,6 +222,7 @@ def add_job(
             state=state,
             cancel_requested=cancel_requested,
             error_message=error_message,
+            progress=progress,
             created_at=created_at,
             updated_at=created_at,
         )
@@ -745,3 +747,109 @@ def test_each_poll_refreshes_the_worker_status_out_of_band(client, db_session_fa
     assert after.status_section["hx-swap-oob"] == "true"
     assert after.status["Status"] == "Online"
     assert after.status["Current activity"] == "Converting Blue Sky"
+
+
+# --- Download progress -------------------------------------------------------------
+
+
+class _ProgressParser(HTMLParser):
+    def __init__(self) -> None:
+        super().__init__()
+        self.bars: list[dict[str, Optional[str]]] = []
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, Optional[str]]]) -> None:
+        if tag == "progress":
+            self.bars.append(dict(attrs))
+
+
+def progress_bars(html: str) -> list[dict[str, Optional[str]]]:
+    parser = _ProgressParser()
+    parser.feed(html)
+    parser.close()
+    return parser.bars
+
+
+def _downloading(done, total, paused=False):
+    return {"phase": "downloading", "done": done, "total": total, "paused": paused}
+
+
+def test_a_running_job_shows_its_page_progress(client, db_session_factory):
+    manga_id = add_manga(db_session_factory)
+    job_id = add_job(db_session_factory, manga_id, "downloading", progress=_downloading(312, 840))
+
+    html, page = jobs_partial(client)
+
+    [bar] = progress_bars(html)
+    assert bar["value"] == "37"
+    assert bar["max"] == "100"
+    assert bar["aria-label"] == f"Progress of {TITLE}"
+    assert "data-stopped" not in bar
+    assert "312 of 840 pages" in page.rows[job_id].text
+
+
+def test_a_job_without_a_known_total_shows_an_indeterminate_bar(client, db_session_factory):
+    manga_id = add_manga(db_session_factory)
+    job_id = add_job(db_session_factory, manga_id, "downloading", progress=_downloading(12, None))
+
+    html, page = jobs_partial(client)
+
+    [bar] = progress_bars(html)
+    assert "value" not in bar
+    assert "12 pages" in page.rows[job_id].text
+
+
+def test_a_failed_job_shows_where_it_stopped(client, db_session_factory):
+    manga_id = add_manga(db_session_factory)
+    job_id = add_job(
+        db_session_factory, manga_id, "failed", progress=_downloading(521, 840), error_message="[ERROR] boom"
+    )
+
+    html, page = jobs_partial(client)
+
+    [bar] = progress_bars(html)
+    assert bar["value"] == "62"
+    assert "data-stopped" in bar
+    assert "Stopped at 62% (521 of 840 pages)" in page.rows[job_id].text
+
+
+@pytest.mark.parametrize("state", ["queued", "completed"])
+def test_queued_and_completed_jobs_show_no_bar(client, db_session_factory, state):
+    manga_id = add_manga(db_session_factory)
+    add_job(db_session_factory, manga_id, state, progress=_downloading(840, 840))
+
+    html, _ = jobs_partial(client)
+
+    assert progress_bars(html) == []
+
+
+def test_a_rate_limited_job_says_it_is_paused(client, db_session_factory):
+    manga_id = add_manga(db_session_factory)
+    job_id = add_job(db_session_factory, manga_id, "downloading", progress=_downloading(10, 40, paused=True))
+
+    _, page = jobs_partial(client)
+
+    assert "10 of 40 pages · Paused by a MangaDex rate limit" in page.rows[job_id].text
+
+
+def test_a_converting_job_shows_the_volume_it_converts(client, db_session_factory):
+    manga_id = add_manga(db_session_factory)
+    progress = {"phase": "converting", "done": 1, "total": 3, "current": 2}
+    job_id = add_job(db_session_factory, manga_id, "converting", progress=progress)
+
+    html, page = jobs_partial(client)
+
+    [bar] = progress_bars(html)
+    assert bar["value"] == "33"
+    assert "Converting volume 2 of 3" in page.rows[job_id].text
+
+
+def test_the_progress_shows_no_time_estimate(client, db_session_factory):
+    manga_id = add_manga(db_session_factory)
+    add_job(db_session_factory, manga_id, "downloading", labels=("1",), progress=_downloading(312, 840))
+    add_job(db_session_factory, manga_id, "failed", labels=("2",), progress=_downloading(30, None))
+
+    html = client.get(constants.ACTIVITY).text.lower()
+
+    assert len(progress_bars(html)) == 2
+    for text in ("min left", "remaining", "eta", "minutes left", "time left"):
+        assert not re.search(rf"\b{text}\b", html), text

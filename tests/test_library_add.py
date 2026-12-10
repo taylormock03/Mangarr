@@ -529,3 +529,11 @@ async def test_an_add_keeps_working_when_the_external_chapter_lookup_fails(
     assert result.outcome == library_add.OUTCOME_ADDED
     manga, _, _ = _load(db_session_factory, result.manga_id)
     assert manga.external_chapters_url is None
+
+
+async def test_add_stores_chapter_page_counts(db_session_factory, user, settings, queue):
+    fake = FakeMangaDexClient()
+    fake.add_manga(_meta(), [replace(_chapter("ch-1", "1", "1"), pages=14), _chapter("ch-2", "2", "1")])
+    result = await _add(MANGA_ID, user, fake, settings, queue, db_session_factory)
+    _, _, chapters = _load(db_session_factory, result.manga_id)
+    assert [(c.mangadex_chapter_id, c.pages) for c in chapters] == [("ch-1", 14), ("ch-2", None)]

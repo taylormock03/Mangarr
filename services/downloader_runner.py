@@ -176,6 +176,10 @@ class DownloaderRunner:
             # All chapters without a volume go into one file, which the Downloader names "Vol. None".
             "--create-no-volume",
             "--cover", "original" if original else "512px",
+            # Progress is read from the log lines, which a user's Downloader config must not silence or bury
+            # in bar redraws; the stacked layout would silence them.
+            "--progress-bar-layout", "none",
+            "--log-level", "INFO",
         ]
         if not original:
             argv.append("--use-compressed-image")
@@ -201,6 +205,7 @@ class DownloaderRunner:
         settings: SettingsSnapshot,
         volume_range: tuple[str, str] | None = None,
         group_blacklist: Sequence[str] = (),
+        on_line: Callable[[str], None] | None = None,
     ) -> DownloaderResult:
         argv = self.build_downloader_argv(manga, settings, volume_range)
         groups = list(dict.fromkeys(group for group in group_blacklist if is_uuid(group)))
@@ -224,7 +229,7 @@ class DownloaderRunner:
             raise DownloadError(f"The Downloader could not be started: {exc}") from exc
 
         self._process = process
-        tail = _ErrorTail(on_line=self._launcher_warning(manga.mangadex_id))
+        tail = _ErrorTail(on_line=self._line_watcher(manga.mangadex_id, on_line))
         reader = asyncio.create_task(self._collect(process.stderr, tail))
         timed_out = False
         try:
@@ -264,7 +269,7 @@ class DownloaderRunner:
         return DownloaderResult(returncode=0)
 
     @staticmethod
-    def _launcher_warning(mangadex_id: str) -> Callable[[str], None]:
+    def _line_watcher(mangadex_id: str, on_line: Callable[[str], None] | None) -> Callable[[str], None]:
         warned = False
 
         def check(line: str) -> None:
@@ -272,6 +277,8 @@ class DownloaderRunner:
             if not warned and LAUNCHER_WARNING_MARKER in line:
                 warned = True
                 logger.warning("mangadex-downloader %s: external chapters are not filtered out", mangadex_id)
+            if on_line is not None:
+                on_line(line)
 
         return check
 

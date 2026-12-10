@@ -259,6 +259,15 @@ def _group_ids(raw: dict) -> tuple[str, ...]:
     return tuple(ids)
 
 
+def _page_count(attributes: dict) -> int | None:
+    value = attributes.get("pages")
+    if value is None:
+        return None
+    if _expect(value, int, "chapter.pages") < 0:
+        raise _Malformed("chapter.pages is negative")
+    return value
+
+
 def _parse_chapter(raw: Any) -> ChapterMeta:
     chapter_id = _field(raw, "id", str, "chapter")
     attributes = _field(raw, "attributes", dict, "chapter")
@@ -271,6 +280,7 @@ def _parse_chapter(raw: Any) -> ChapterMeta:
         publish_date=_parse_datetime(_optional_text(attributes, "publishAt", "chapter")),
         external_url=_optional_text(attributes, "externalUrl", "chapter"),
         group_ids=_group_ids(raw),
+        pages=_page_count(attributes),
     )
 
 

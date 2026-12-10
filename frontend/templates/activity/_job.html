@@ -1,5 +1,6 @@
 {#
-  Context: `job` (a row dict from app.routers.activity), optional `csrf_token`.
+  Context: `job` (a row dict from app.routers.activity, with `progress` a ProgressView or None),
+  optional `csrf_token`.
   Globals: `constants` is the app.constants module.
 #}
 {%- set state_labels = {
@@ -60,6 +61,13 @@
       {%- endif %}
     </div>
   </div>
+  {%- if job.progress %}
+  <div>
+    {%- with progress = job.progress, progress_name = job.manga_title %}
+    {% include "partials/_download_progress_bar.html" %}
+    {%- endwith %}
+  </div>
+  {%- endif %}
   {%- if job.error_message %}
   {#- Downloader output spans several lines. #}
   <pre class="max-h-60 overflow-auto whitespace-pre-wrap break-words rounded-md border border-red-900 bg-slate-950 p-2 text-sm text-red-200">{{ job.error_message }}</pre>

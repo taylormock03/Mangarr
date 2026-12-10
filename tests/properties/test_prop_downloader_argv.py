@@ -31,6 +31,8 @@ KNOWN_OPTIONS = {
     "--filename-volume": 1,
     "--create-no-volume": 0,
     "--cover": 1,
+    "--progress-bar-layout": 1,
+    "--log-level": 1,
     "--use-compressed-image": 0,
     "--start-volume": 1,
     "--end-volume": 1,
@@ -181,6 +183,9 @@ def test_downloader_gets_an_argument_list_with_closed_stdin_and_a_uuid_url(
     assert pattern.format(volume="1", file_ext=".epub") == f"{folder.name} Vol. 1.epub"
     assert options["--language"] == [snapshot.preferred_language]
     assert options["--save-as"][0] in {"epub-volume", "cbz-volume", "pdf-volume"}
+    # Progress is read from the log lines, so they must not be silenced or mixed with bar redraws.
+    assert options["--progress-bar-layout"] == ["none"]
+    assert options["--log-level"] == ["INFO"]
 
     if options.get("--start-volume") == [NO_NUMBERED_VOLUMES]:
         # Neither bound is a number, so only the numbered volumes are filtered out.

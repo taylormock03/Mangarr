@@ -717,3 +717,25 @@ async def test_a_hosted_chapter_is_kept_next_to_an_external_copy(db_session_fact
     assert _chapter_ids(db_session_factory, manga_id) == {"hosted-2": "1"}
     assert _volumes(db_session_factory, manga_id)["1"].chapter_count == 1
     assert _manga(db_session_factory, manga_id).external_chapters_url == "https://publisher.example/2"
+
+
+async def test_a_check_fills_in_page_counts_of_stored_chapters(db_session_factory, client, queue, fake_clock):
+    _seed_settings(db_session_factory, auto_download=True)
+    manga_id = _seed_manga(
+        db_session_factory, MD_A, chapters=[("c1", "1"), ("c2", "1")], volumes=[("1", 2, "missing")]
+    )
+    # A count MangaDex stops reporting is kept rather than cleared.
+    with session_scope(db_session_factory) as session:
+        session.query(Chapter).filter(Chapter.mangadex_chapter_id == "c2").update({"pages": 9})
+    client.add_manga(_meta(MD_A), [replace(_chapter("c1", "1"), pages=14), _chapter("c2", "1")])
+
+    summary = await _checker(client, queue, db_session_factory, fake_clock).run()
+
+    with session_scope(db_session_factory) as session:
+        pages = {row.mangadex_chapter_id: row.pages for row in session.query(Chapter)}
+    assert pages == {"c1": 14, "c2": 9}
+    assert summary.failed == []
+    assert summary.new_volumes == 0
+    assert summary.queued == 0
+    assert queue.calls_to("enqueue") == []
+    assert _volumes(db_session_factory, manga_id)["1"].chapter_count == 2

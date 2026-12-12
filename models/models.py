@@ -19,6 +19,8 @@ class User(Base):
     password_hash = Column(String(255), nullable=False)
     is_active = Column(Boolean, default=True)
     is_superuser = Column(Boolean, default=False)
+    # Format Save to device hands this user; NULL gives the Library file as it is.
+    preferred_format = Column(String(20))
     created_at = Column(DateTime, default=utc_now)
     updated_at = Column(DateTime, default=utc_now, onupdate=utc_now)
     sessions = relationship("UserSession", back_populates="user", cascade="all, delete-orphan")
@@ -174,13 +176,13 @@ class DownloadJob(Base):
     # Relationships
     manga = relationship("Manga", back_populates="download_jobs")
 class WorkerRequest(Base):
-    """Work handed from the Web_App to the Background_Worker (bulk add, check now, rename)."""
+    """Work handed from the Web_App to the Background_Worker (bulk add, check now, rename, device copy)."""
     __tablename__ = "worker_requests"
     __table_args__ = (
         Index("ix_worker_requests_state_created_at", "state", "created_at"),
     )
     id = Column(Integer, primary_key=True, autoincrement=True)
-    kind = Column(String(20), nullable=False)  # bulk_add, check_now, rename
+    kind = Column(String(20), nullable=False)  # bulk_add, check_now, rename, device_copy
     scope = Column(String(100))
     payload = Column(JSON, default=dict)
     state = Column(String(20), default="pending", nullable=False)  # pending, running, completed, failed

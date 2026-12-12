@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any, Callable, Iterable
 
 from config.paths import PathLike, temp_dir
+from services.device_copy import COPY_SOURCE_FORMATS, COPY_TARGET_FORMATS
 from services.errors import ConversionError, MangaDexError
 from services.interfaces import CoverMeta, MangaDexClientProtocol
 from services.library_common import (
@@ -124,6 +125,38 @@ class CalibreConverter:
             # The converted file is already in place, so the conversion itself stands.
             logger.warning("Could not delete source EPUB %s: %s", source, exc)
         return target
+
+    async def convert_copy(self, source: Path, target_format: str, output: Path) -> Path:
+        """Write a copy of ``source`` in ``target_format`` to ``output``; the source is left as it is."""
+        fmt = target_format.lower().lstrip(".")
+        source = Path(os.path.abspath(source))
+        source_format = source.suffix.lower().lstrip(".")
+        if source_format not in COPY_SOURCE_FORMATS:
+            raise ConversionError(f"Calibre cannot convert {source.name}")
+        if fmt not in COPY_TARGET_FORMATS or fmt == source_format:
+            raise ConversionError(f"Unsupported conversion format: {target_format}")
+        if not source.is_file():
+            raise ConversionError(f"File not found: {source.name}")
+        output = Path(os.path.abspath(output))
+
+        work = self._make_work_dir("copy-")
+        try:
+            result = work / f"output.{fmt}"
+            argv = [self._ebook_convert, str(source), str(result)]
+            argv += await self._cover_args(source, work)
+            returncode, stdout, stderr = await self._run(argv, "ebook-convert")
+            if returncode != 0:
+                raise ConversionError(self._failure_message("ebook-convert", returncode, stdout, stderr))
+            if not result.is_file():
+                raise ConversionError("ebook-convert finished without writing an output file")
+            try:
+                output.parent.mkdir(parents=True, exist_ok=True)
+                self._install(result, output)
+            except OSError as exc:
+                raise ConversionError(f"Could not save the copy {output.name}: {exc}") from exc
+        finally:
+            shutil.rmtree(work, ignore_errors=True)
+        return output
 
     async def embed_cover(self, file_path: Path, cover_path: Path) -> None:
         file_path = Path(os.path.abspath(file_path))

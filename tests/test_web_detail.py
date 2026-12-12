@@ -1,7 +1,8 @@
 """Manga detail page: content, cover layout, chapter expansion, view history, file-not-found refresh,
-saving volume files to the device and 404s."""
+saving volume files to the device (in the user's preferred format) and 404s."""
 from __future__ import annotations
 
+import os
 import re
 import uuid
 from dataclasses import dataclass, field
@@ -14,7 +15,7 @@ from urllib.parse import unquote
 import pytest
 from sqlalchemy import select
 
-from app.constants import MANGA_DETAIL, MANGA_VOLUME_FILE
+from app.constants import MANGA_DETAIL, MANGA_VOLUME_DEVICE_COPY, MANGA_VOLUME_DEVICE_COPY_FILE, MANGA_VOLUME_FILE
 from app.routers.library_dashboard import LIBRARY_COVER
 from app.routers.downloads import JOBS_CHANGED_EVENT
 from app.routers.library_manage import MANGA_CHANGED_EVENT
@@ -25,7 +26,18 @@ from app.routers.manga_detail import (
     VOLUME_FILE_NOT_FOUND_MESSAGE,
     VOLUME_NOT_FOUND_MESSAGE,
 )
-from models.models import AppSettings, Chapter, DownloadJob, Manga, UserMangaHistory, Volume, utc_now
+from models.models import (
+    AppSettings,
+    Chapter,
+    DownloadJob,
+    Manga,
+    UserMangaHistory,
+    Volume,
+    WorkerHeartbeat,
+    WorkerRequest,
+    utc_now,
+)
+from services import device_copy, worker_requests
 from tests.fixtures.web import ADMIN, STANDARD
 
 HTMX = {"HX-Request": "true"}
@@ -1111,3 +1123,287 @@ def test_a_queued_job_shows_no_bar(web_client, two_volume_manga, db_session_fact
 
     assert page.find_all(tag("progress")) == []
     assert download_progress(page).children == []
+
+
+# Saving to the device in the user's preferred format
+
+COPY_FILE_PATH = "Blue Sky/Blue Sky Vol. 1.epub"
+
+
+def copy_url(manga_id: int, volume_id: int) -> str:
+    return MANGA_VOLUME_DEVICE_COPY.format(manga_id=manga_id, volume_id=volume_id)
+
+
+def copy_file_url(manga_id: int, volume_id: int) -> str:
+    return MANGA_VOLUME_DEVICE_COPY_FILE.format(manga_id=manga_id, volume_id=volume_id)
+
+
+def current_fingerprint(library_root: Path) -> str:
+    return device_copy.fingerprint(COPY_FILE_PATH, (library_root / COPY_FILE_PATH).stat())
+
+
+def copy_requests(factory) -> list[WorkerRequest]:
+    with factory() as session:
+        return list(
+            session.scalars(
+                select(WorkerRequest)
+                .where(WorkerRequest.kind == worker_requests.KIND_DEVICE_COPY)
+                .order_by(WorkerRequest.id)
+            )
+        )
+
+
+def copy_panel(html: str, volume_id: int) -> Node:
+    (panel,) = parse(html).find_all(tag("div", id=f"volume-{volume_id}-device-copy"))
+    return panel
+
+
+def worker_online(factory) -> None:
+    with factory() as session:
+        session.merge(WorkerHeartbeat(id=1, last_seen_at=utc_now()))
+        session.commit()
+
+
+def write_cached_copy(tmp_dir: Path, library_root: Path, volume_id: int, fmt: str = "mobi") -> Path:
+    path = device_copy.copy_path(tmp_dir, volume_id, current_fingerprint(library_root), fmt)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(b"mobi copy")
+    return path
+
+
+def copy_request(factory, library_root: Path, volume_id: int, fmt: str = "mobi") -> WorkerRequest:
+    fingerprint = current_fingerprint(library_root)
+    return worker_requests.create(
+        worker_requests.KIND_DEVICE_COPY,
+        device_copy.request_scope(volume_id, fmt, fingerprint),
+        {"volume_id": volume_id, "format": fmt, "fingerprint": fingerprint},
+        session_factory=factory,
+    )
+
+
+def copy_forms(page: Node, volume_id: int) -> list[Node]:
+    actions = page.find(tag("div", id=f"volume-{volume_id}-actions"))
+    return actions.find_all(lambda node: node.tag == "form" and node.text == "Save to device")
+
+
+@pytest.mark.parametrize("preferred", [None, "epub"])
+def test_without_a_preference_or_with_the_file_s_format_save_to_device_is_the_plain_link(
+    web_client, downloaded_volume, preferred
+):
+    manga_id, volume_id = downloaded_volume
+
+    page = parse(web_client(STANDARD, preferred_format=preferred).get(detail_url(manga_id)).text)
+
+    [link] = save_links(page, volume_id)
+    assert link.attrs["href"] == file_url(manga_id, volume_id)
+    assert copy_forms(page, volume_id) == []
+
+
+def test_a_mobi_preference_makes_save_to_device_ask_for_a_copy(web_client, downloaded_volume):
+    manga_id, volume_id = downloaded_volume
+
+    page = parse(web_client(STANDARD, preferred_format="mobi").get(detail_url(manga_id)).text)
+
+    [form] = copy_forms(page, volume_id)
+    assert form.attrs["hx-post"] == form.attrs["action"] == copy_url(manga_id, volume_id)
+    assert form.attrs["hx-target"] == f"#volume-{volume_id}-panel"
+    assert save_links(page, volume_id) == []
+
+
+def test_refreshed_volumes_keep_the_copy_button(web_client, downloaded_volume):
+    manga_id, volume_id = downloaded_volume
+    client = web_client(preferred_format="pdf")
+
+    response = client.get(MANGA_DETAIL_PARTS.format(manga_id=manga_id) + "?volumes_only=true", headers=HTMX)
+
+    [form] = copy_forms(parse(response.text), volume_id)
+    assert form.attrs["hx-post"] == copy_url(manga_id, volume_id)
+
+
+def test_a_cbz_preference_saves_the_library_file_and_says_why(web_client, downloaded_volume):
+    manga_id, volume_id = downloaded_volume
+
+    page = parse(web_client(preferred_format="cbz").get(detail_url(manga_id)).text)
+
+    [link] = save_links(page, volume_id)
+    assert link.attrs["href"] == file_url(manga_id, volume_id)
+    actions = page.find(tag("div", id=f"volume-{volume_id}-actions"))
+    assert "Calibre cannot create CBZ files, so you get the EPUB file from the Library." in actions.text
+
+
+def test_asking_for_a_copy_queues_one_request_and_asking_again_reuses_it(
+    web_client, downloaded_volume, library_root, db_session_factory
+):
+    manga_id, volume_id = downloaded_volume
+    worker_online(db_session_factory)
+    client = web_client(preferred_format="mobi")
+
+    first = client.post(copy_url(manga_id, volume_id), headers=HTMX)
+    second = client.post(copy_url(manga_id, volume_id), headers=HTMX)
+
+    assert first.status_code == second.status_code == 200
+    [req] = copy_requests(db_session_factory)
+    fingerprint = current_fingerprint(library_root)
+    assert req.state == "pending"
+    assert req.scope == device_copy.request_scope(volume_id, "mobi", fingerprint)
+    assert req.payload == {"volume_id": volume_id, "format": "mobi", "fingerprint": fingerprint,
+                           "user_id": client.user.id}
+    panel = copy_panel(second.text, volume_id)
+    assert panel.attrs["data-copy-state"] == "waiting"
+    assert "Your MOBI copy is waiting for the background worker." in panel.text
+
+
+def test_with_the_worker_offline_the_copy_waits_and_the_library_file_is_offered(
+    web_client, downloaded_volume, db_session_factory
+):
+    manga_id, volume_id = downloaded_volume
+
+    response = web_client(preferred_format="mobi").post(copy_url(manga_id, volume_id), headers=HTMX)
+
+    panel = copy_panel(response.text, volume_id)
+    assert "The background worker is offline. Your MOBI copy is made when it is back online." in panel.text
+    [link] = panel.find_all(lambda node: node.tag == "a" and node.text == "Save the EPUB file from the Library instead")
+    assert link.attrs["href"] == file_url(manga_id, volume_id)
+    assert [req.state for req in copy_requests(db_session_factory)] == ["pending"]
+
+
+def test_a_copy_already_made_is_offered_at_once(
+    web_client, downloaded_volume, tmp_dir, library_root, db_session_factory
+):
+    manga_id, volume_id = downloaded_volume
+    write_cached_copy(tmp_dir, library_root, volume_id)
+
+    response = web_client(preferred_format="mobi").post(copy_url(manga_id, volume_id), headers=HTMX)
+
+    panel = copy_panel(response.text, volume_id)
+    assert panel.attrs["data-copy-state"] == "ready"
+    [link] = panel.find_all(lambda node: node.tag == "a" and node.text == "Save the MOBI file")
+    assert link.attrs["href"] == copy_file_url(manga_id, volume_id)
+    assert "download" in link.attrs
+    assert copy_requests(db_session_factory) == []
+
+
+def test_the_copy_is_saved_under_the_volume_s_name_with_the_preferred_format(
+    web_client, downloaded_volume, tmp_dir, library_root
+):
+    manga_id, volume_id = downloaded_volume
+    write_cached_copy(tmp_dir, library_root, volume_id)
+
+    response = web_client(STANDARD, preferred_format="mobi").get(copy_file_url(manga_id, volume_id))
+
+    assert response.status_code == 200
+    assert response.content == b"mobi copy"
+    assert response.headers["content-type"] == "application/x-mobipocket-ebook"
+    assert attachment_name(response.headers["content-disposition"]) == "Blue Sky Vol. 1.mobi"
+
+
+def test_the_copy_file_gives_404_before_the_copy_is_ready(web_client, downloaded_volume):
+    manga_id, volume_id = downloaded_volume
+
+    response = web_client(preferred_format="mobi").get(copy_file_url(manga_id, volume_id))
+
+    assert response.status_code == 404
+
+
+def test_a_copy_of_an_older_library_file_is_never_served(web_client, downloaded_volume, tmp_dir, library_root):
+    manga_id, volume_id = downloaded_volume
+    write_cached_copy(tmp_dir, library_root, volume_id)
+    # A re-download replaces the Library file with a new version.
+    path = library_root / COPY_FILE_PATH
+    stat = path.stat()
+    path.write_bytes(b"new epub bytes")
+    os.utime(path, ns=(stat.st_atime_ns, stat.st_mtime_ns + 1_000_000_000))
+    client = web_client(preferred_format="mobi")
+
+    assert client.get(copy_file_url(manga_id, volume_id)).status_code == 404
+    panel = copy_panel(client.get(copy_url(manga_id, volume_id), headers=HTMX).text, volume_id)
+    assert panel.attrs["data-copy-state"] == "none"
+    assert panel.find_all(lambda node: node.tag == "form" and node.text == "Save to device")
+
+
+def test_a_failed_copy_shows_its_message_and_can_be_tried_again(
+    web_client, downloaded_volume, library_root, db_session_factory
+):
+    manga_id, volume_id = downloaded_volume
+    req = copy_request(db_session_factory, library_root, volume_id)
+    worker_requests.finish(
+        req, worker_requests.STATE_FAILED, "The MOBI copy could not be made: bad epub",
+        session_factory=db_session_factory,
+    )
+    client = web_client(preferred_format="mobi")
+
+    panel = copy_panel(client.get(copy_url(manga_id, volume_id), headers=HTMX).text, volume_id)
+
+    assert panel.attrs["data-copy-state"] == "failed"
+    assert "The MOBI copy could not be made: bad epub" in panel.text
+    [retry] = panel.find_all(lambda node: node.tag == "form" and node.text == "Try again")
+    assert retry.attrs["hx-post"] == copy_url(manga_id, volume_id)
+    [link] = panel.find_all(lambda node: node.tag == "a" and node.text == "Save the EPUB file from the Library instead")
+    assert link.attrs["href"] == file_url(manga_id, volume_id)
+    client.post(retry.attrs["hx-post"], headers=HTMX)
+    assert [r.state for r in copy_requests(db_session_factory)] == ["failed", "pending"]
+
+
+@pytest.mark.parametrize(
+    ("step", "state", "polls"),
+    [
+        ("pending", "waiting", True),
+        ("running", "converting", True),
+        ("failed", "failed", False),
+        ("ready", "ready", False),
+        ("nothing", "none", False),
+    ],
+)
+def test_the_panel_polls_only_while_the_copy_is_waiting_or_being_made(
+    web_client, downloaded_volume, tmp_dir, library_root, db_session_factory, step, state, polls
+):
+    manga_id, volume_id = downloaded_volume
+    if step in ("pending", "running", "failed"):
+        req = copy_request(db_session_factory, library_root, volume_id)
+    if step == "running":
+        worker_requests.claim_next(utc_now(), session_factory=db_session_factory)
+    if step == "failed":
+        worker_requests.finish(req, worker_requests.STATE_FAILED, "bad", session_factory=db_session_factory)
+    if step == "ready":
+        write_cached_copy(tmp_dir, library_root, volume_id)
+
+    response = web_client(preferred_format="mobi").get(copy_url(manga_id, volume_id), headers=HTMX)
+
+    panel = copy_panel(response.text, volume_id)
+    assert panel.attrs["data-copy-state"] == state
+    if polls:
+        assert re.fullmatch(r"every \d+s", panel.attrs["hx-trigger"])
+        assert panel.attrs["hx-get"] == copy_url(manga_id, volume_id)
+        assert panel.attrs["hx-swap"] == "outerHTML"
+    else:
+        assert "hx-trigger" not in panel.attrs and "hx-get" not in panel.attrs
+
+
+def test_asking_without_htmx_redirects_to_a_full_status_page(web_client, downloaded_volume, db_session_factory):
+    manga_id, volume_id = downloaded_volume
+    client = web_client(preferred_format="azw3")
+
+    response = client.post(copy_url(manga_id, volume_id), follow_redirects=False)
+
+    assert response.status_code == 303
+    assert response.headers["location"] == copy_url(manga_id, volume_id)
+    assert [req.state for req in copy_requests(db_session_factory)] == ["pending"]
+    page = client.get(response.headers["location"])
+    assert page.status_code == 200
+    assert "<html" in page.text.lower()
+    tree = parse(page.text)
+    assert tree.find(tag("h1")).text == "Blue Sky: Volume 1"
+    assert copy_panel(page.text, volume_id).attrs["data-copy-state"] == "waiting"
+    assert tree.find_all(lambda node: node.tag == "a" and node.attrs.get("href") == copy_url(manga_id, volume_id))
+    assert tree.find_all(lambda node: node.tag == "a" and node.attrs.get("href") == detail_url(manga_id))
+
+
+def test_asking_for_a_copy_of_a_volume_without_a_file_gives_404(web_client, add_manga, db_session_factory):
+    manga_id = add_manga(volumes=[{"volume_label": "1", "sort_key": 1.0}])
+    volume_id = volume_ids(db_session_factory, manga_id)["1"]
+
+    response = web_client(preferred_format="mobi").post(copy_url(manga_id, volume_id), headers=HTMX)
+
+    assert response.status_code == 404
+    assert VOLUME_FILE_NOT_FOUND_MESSAGE in response.text
+    assert copy_requests(db_session_factory) == []

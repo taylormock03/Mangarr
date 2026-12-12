@@ -1,4 +1,4 @@
-"""The signed-in user's profile and password change."""
+"""The signed-in user's profile, password change and preferred Save to device format."""
 from __future__ import annotations
 
 from typing import Optional
@@ -11,18 +11,26 @@ from app import auth, constants, render
 from app.dependencies import current_user, get_db, is_htmx
 from app.validators import ValidationError, validate_password
 from models.models import User
+from services.device_copy import DEVICE_FORMAT_LABELS, DEVICE_FORMATS
 
 router = APIRouter()
 
 PASSWORD_PATH = constants.PROFILE + "/password"
+FORMAT_PATH = constants.PROFILE + "/format"
 PAGE_TEMPLATE = "profile/index.html"
 FORM_TEMPLATE = "profile/_password_form.html"
+FORMAT_FORM_TEMPLATE = "profile/_format_form.html"
 
 ADMINISTRATOR_ROLE = "Administrator"
 STANDARD_ROLE = "Standard user"
 PASSWORD_CHANGED_MESSAGE = "Password changed. Your other sessions have been signed out."
 WRONG_CURRENT_PASSWORD_MESSAGE = "The current password is incorrect."
 PASSWORD_MISMATCH_MESSAGE = "The new passwords do not match."
+SAME_AS_LIBRARY_LABEL = "Same as the library file"
+FORMAT_CHOICES = (("", SAME_AS_LIBRARY_LABEL), *((fmt, DEVICE_FORMAT_LABELS[fmt]) for fmt in DEVICE_FORMATS))
+FORMAT_SAVED_MESSAGE = "Save to device now gives you {label} files."
+FORMAT_CLEARED_MESSAGE = "Save to device now gives you the library file as it is."
+UNKNOWN_FORMAT_MESSAGE = "Choose one of the listed formats."
 
 
 def _require_user(user: Optional[User] = Depends(current_user)) -> User:
@@ -30,6 +38,10 @@ def _require_user(user: Optional[User] = Depends(current_user)) -> User:
     if user is None:
         raise HTTPException(status_code=401)
     return user
+
+
+def _format_context(user: User) -> dict:
+    return {"format_url": FORMAT_PATH, "format_choices": FORMAT_CHOICES, "selected_format": user.preferred_format or ""}
 
 
 def _page(request: Request, user: User, status_code: int = 200, **context) -> Response:
@@ -40,6 +52,7 @@ def _page(request: Request, user: User, status_code: int = 200, **context) -> Re
             "profile": user,
             "role": ADMINISTRATOR_ROLE if user.is_superuser else STANDARD_ROLE,
             "password_url": PASSWORD_PATH,
+            **_format_context(user),
             **context,
         },
         status_code=status_code,
@@ -60,7 +73,8 @@ def _rejected(request: Request, user: User, status_code: int, field: str, messag
     summary="Show the signed-in user's profile",
     description=(
         "The profile page, where any signed-in user sees the username, email address and role of their own "
-        "account and can change their own password without asking an Administrator."
+        "account, can change their own password without asking an Administrator, and can choose the ebook "
+        "format Save to device gives them."
     ),
 )
 def profile_page(request: Request, user: User = Depends(_require_user)) -> Response:
@@ -113,3 +127,40 @@ def change_password(
             {"password_url": PASSWORD_PATH, "notice": PASSWORD_CHANGED_MESSAGE, "notice_level": "success"},
         )
     return _page(request, account, notice=PASSWORD_CHANGED_MESSAGE, notice_level="success")
+
+
+@router.post(
+    FORMAT_PATH,
+    summary="Choose the format Save to device gives the signed-in user",
+    description=(
+        "Used by the format form on the profile page, so each user gets volumes in the ebook format their own "
+        "reader handles when they save them to their device, whatever format the Library keeps. The choice "
+        "belongs to the user's account and changes nothing in the Library."
+    ),
+)
+def change_preferred_format(
+    request: Request,
+    preferred_format: str = Form(
+        "",
+        description=(
+            "The format Save to device hands this user from now on: epub, cbz, pdf, mobi or azw3, or empty "
+            "to get the Library file in whatever format it has."
+        ),
+    ),
+    user: User = Depends(_require_user),
+    db: Session = Depends(get_db),
+) -> Response:
+    account = db.get(User, user.id)
+    if account is None:
+        raise HTTPException(status_code=401)
+    value = preferred_format.strip().lower()
+    if value and value not in DEVICE_FORMATS:
+        return _rejected(request, account, 422, "preferred_format", UNKNOWN_FORMAT_MESSAGE)
+    account.preferred_format = value or None
+    db.flush()
+    notice = FORMAT_SAVED_MESSAGE.format(label=DEVICE_FORMAT_LABELS[value]) if value else FORMAT_CLEARED_MESSAGE
+    if is_htmx(request):
+        return render(
+            request, FORMAT_FORM_TEMPLATE, {**_format_context(account), "notice": notice, "notice_level": "success"}
+        )
+    return _page(request, account, notice=notice, notice_level="success")

@@ -8,6 +8,8 @@ and fakes stand in for the Downloader and the Converter.
 import asyncio
 from datetime import timedelta
 from functools import partial
+from pathlib import Path
+from urllib.parse import unquote
 
 import pytest
 from sqlalchemy import select
@@ -19,12 +21,14 @@ from app.constants import (
     DOWNLOAD_ENQUEUE,
     HEALTH,
     LIBRARY_BULK_ADD,
+    MANGA_VOLUME_DEVICE_COPY,
+    MANGA_VOLUME_DEVICE_COPY_FILE,
     SETTINGS,
 )
 from app.routers.checks import OFFLINE_NOTICE
 from app.routers.downloads import DOWNLOAD_OFFLINE_NOTICE, JOBS_CHANGED_EVENT
 from app.routers.settings_routes import SAVED_MESSAGE
-from models.models import Manga, ScheduledTask, utc_now
+from models.models import Manga, ScheduledTask, User, Volume, utc_now
 from services import worker_requests
 from services.database_utils import read_settings_snapshot, session_scope
 from services.library_add import OUTCOME_ADDED, OUTCOME_NOT_FOUND
@@ -318,3 +322,37 @@ async def test_an_offline_worker_is_reported_and_its_queued_work_runs_once_it_is
         assert [call["volume_range"] for call in downloader.calls_to("run")] == [("1", "1")]
     finally:
         await worker.shutdown()
+
+
+async def test_a_device_copy_asked_for_on_the_web_is_made_by_the_worker_and_served(
+    admin, worker, manga_id, converter
+):
+    library_file = Path(read_settings_snapshot().library_root) / TITLE / f"{TITLE} Vol. 1.epub"
+    library_file.write_bytes(b"volume file")
+    with session_scope() as session:
+        volume = session.get(Volume, volume_rows(manga_id)["1"].id)
+        volume.file_path, volume.file_format, volume.file_state = f"{TITLE}/{library_file.name}", "epub", "downloaded"
+        session.get(User, admin.user.id).preferred_format = "mobi"
+        volume_id = volume.id
+    await worker.step()
+    ids = {"manga_id": manga_id, "volume_id": volume_id}
+
+    response = admin.post(MANGA_VOLUME_DEVICE_COPY.format(**ids), headers=HTMX)
+
+    assert response.status_code == 200
+    assert "Your MOBI copy is waiting for the background worker." in response.text
+    (req,) = request_rows()
+    assert (req.kind, req.state) == (worker_requests.KIND_DEVICE_COPY, "pending")
+    assert admin.get(MANGA_VOLUME_DEVICE_COPY_FILE.format(**ids)).status_code == 404
+
+    await worker.poll_after()
+    await until(lambda: request_rows()[0].state == "completed")
+
+    saved = admin.get(MANGA_VOLUME_DEVICE_COPY_FILE.format(**ids))
+    assert saved.status_code == 200
+    assert saved.content == b"fake copy mobi"
+    assert unquote(saved.headers["content-disposition"]).endswith(f"{TITLE} Vol. 1.mobi")
+    [call] = converter.calls_to("convert_copy")
+    assert call["source"] == library_file.resolve()
+    assert library_file.read_bytes() == b"volume file"
+    assert "Save the MOBI file" in admin.get(MANGA_VOLUME_DEVICE_COPY.format(**ids), headers=HTMX).text

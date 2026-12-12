@@ -11,6 +11,7 @@ PathLike = Union[str, Path]
 DATABASE_FILE = "mangarr.db"
 BACKUP_DIR = "backups"
 COVER_CACHE_DIR = "covers"
+DEVICE_COPY_DIR = "device-copies"
 WORKER_LOCK_FILE = "worker.lock"
 SECRET_KEY_FILE = "secret.key"
 TEMP_DIR = "tmp"
@@ -68,6 +69,10 @@ def backup_dir(data_dir: PathLike) -> Path:
 
 def cover_cache_dir(data_dir: PathLike) -> Path:
     return _data_path(data_dir, COVER_CACHE_DIR)
+
+
+def device_copy_dir(data_dir: PathLike) -> Path:
+    return _data_path(data_dir, DEVICE_COPY_DIR)
 
 
 def worker_lock_path(data_dir: PathLike) -> Path:

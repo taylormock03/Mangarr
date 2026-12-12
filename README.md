@@ -19,6 +19,17 @@ Mangarr runs in one container as two processes, started and watched by a small s
 
 The two processes share only the SQLite database. If the worker is offline, the web interface keeps working, queues new requests and shows a banner.
 
+## Save to device
+
+Each user chooses the format that Save to device gives them, under "Saving to your device" on their Profile page: EPUB, CBZ, PDF, MOBI, AZW3, or "Same as the library file" (the default, which never converts).
+
+- When a volume's file is already in that format, Save to device downloads the library file as before.
+- When it is in another format, Save to device asks the background worker to convert a copy with Calibre. The volume shows whether the copy is waiting or being made, then offers it when it is ready. The file in the library is never changed.
+- Calibre cannot create CBZ files. With CBZ chosen, volumes in other formats are saved as they are, with a note saying why.
+- While the worker is offline, the copy waits for it and the library file can be saved instead.
+
+Converted copies are kept in the data folder under `device-copies/` for 7 days. Users who choose the same format share one copy. A copy is never served again once the library file it was made from changes, for example after a re-download, and the worker deletes it at its next start or conversion.
+
 ## Running with Docker
 
 Every push to `main` is tested, then published as a GitHub release and as an amd64 image on GitHub Container Registry:
@@ -45,7 +56,7 @@ docker run -d --name mangarr \
 
 Open `http://localhost:8000`. On first start the setup page creates the first Administrator account.
 
-- `/data` holds the database, its backups, the secret key and the cover cache.
+- `/data` holds the database, its backups, the secret key, the cover cache and the converted copies for Save to device.
 - `/data/library` is the default library folder, where downloaded volumes are stored. You can change it on the settings page.
 - The container runs as user and group `1000:1000`, so both mounted folders must be writable by that user.
 - The image includes Calibre and has a health check on `/health`.
@@ -77,7 +88,7 @@ Mangarr reads these environment variables. Everything else, such as the default 
 
 | Variable | Default | Purpose |
 |---|---|---|
-| `MANGARR_DATA_DIR` | `./user-files` (`/data` in the image) | Folder for the database, backups, secret key and cover cache. |
+| `MANGARR_DATA_DIR` | `./user-files` (`/data` in the image) | Folder for the database, backups, secret key, cover cache and Save to device copies. |
 | `MANGARR_PORT` | `8000` | Port the web interface listens on. |
 | `MANGARR_WEB_WORKERS` | `2` | Number of web worker processes, from 1 to 8. |
 | `MANGARR_WORKER_NICE` | `10` | CPU nice level of the background worker, from 0 to 19. |

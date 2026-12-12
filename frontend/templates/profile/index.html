@@ -1,5 +1,6 @@
 {#
-  Context: `profile` (the signed-in User), `role`, `password_url`, optional `errors`,
+  Context: `profile` (the signed-in User), `role`, `password_url`, `format_url`, `format_choices`,
+  `selected_format`, optional `errors`,
   optional `notice` and `notice_level`.
 #}
 {% extends "base.html" %}
@@ -29,6 +30,11 @@
       <dd class="text-sm text-slate-100">{{ role }}</dd>
     </div>
   </dl>
+</section>
+<section aria-labelledby="format-heading" class="mt-8">
+  <h2 id="format-heading" class="text-lg font-semibold text-white">Saving to your device</h2>
+  {#- The page shows the notice itself, so the form must not repeat it. #}
+  {% with notice = none %}{% include "profile/_format_form.html" %}{% endwith %}
 </section>
 <section aria-labelledby="password-heading" class="mt-8">
   <h2 id="password-heading" class="text-lg font-semibold text-white">Change password</h2>

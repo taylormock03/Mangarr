@@ -1,0 +1,62 @@
+{#
+  Save to device panel of one volume when the user's preferred format differs from the Library file.
+  It replaces itself every few seconds while the background worker has the copy queued or in progress.
+  Context: `volume`, `copy_state` (stored, unavailable, ready, waiting, converting, failed or none),
+  `copy_label`, `stored_label`, `reason`, `message`, `worker_online`, `polling`, `refresh_seconds`,
+  `stored_url`, `copy_url`, `copy_file_url`, `csrf_token`. Globals: `constants` is the app.constants module.
+#}
+{%- set link_class = "inline-block rounded-md border border-slate-700 bg-slate-900 px-3 py-1 text-sm font-medium text-slate-100 hover:bg-slate-800 hover:text-white" -%}
+{%- macro stored_link(text) -%}
+  <a href="{{ stored_url }}" download class="text-sm text-slate-300 underline hover:text-white">{{ text }}</a>
+{%- endmacro -%}
+{%- macro copy_form(text) -%}
+  <form method="post" action="{{ copy_url }}" hx-post="{{ copy_url }}"
+        hx-target="#volume-{{ volume.id }}-panel" hx-swap="innerHTML" hx-disabled-elt="find button"
+        class="inline-block">
+    {% include "library_manage/_csrf.html" %}
+    <button type="submit" class="{{ link_class }}">{{ text }}</button>
+  </form>
+{%- endmacro -%}
+<div id="volume-{{ volume.id }}-device-copy" data-copy-state="{{ copy_state }}"
+     class="rounded-md border border-slate-800 bg-slate-950 p-3 text-sm text-slate-300"
+     {%- if polling %} hx-get="{{ copy_url }}" hx-trigger="every {{ refresh_seconds }}s" hx-swap="outerHTML"{% endif %}>
+  {%- if copy_state == "ready" %}
+  <p>Your {{ copy_label }} copy is ready.</p>
+  <div class="mt-2 flex flex-wrap items-center gap-2">
+    {#- A plain link: the browser saves the response as a file, which an HTMX swap cannot do. #}
+    <a href="{{ copy_file_url }}" download class="{{ link_class }}">Save the {{ copy_label }} file</a>
+  </div>
+  {%- elif copy_state in ("waiting", "converting") %}
+  {%- if not worker_online %}
+  <p>The background worker is offline. Your {{ copy_label }} copy is made when it is back online.</p>
+  {%- elif copy_state == "waiting" %}
+  <p>Your {{ copy_label }} copy is waiting for the background worker.</p>
+  {%- else %}
+  <p>Converting to {{ copy_label }}. This can take a few minutes.</p>
+  {%- endif %}
+  <div class="mt-2 flex flex-wrap items-center gap-2">
+    {{ stored_link("Save the " ~ stored_label ~ " file from the Library instead") }}
+  </div>
+  {%- elif copy_state == "failed" %}
+  <p role="alert" class="text-red-100">{{ message or ("The " ~ copy_label ~ " copy could not be made.") }}</p>
+  <div class="mt-2 flex flex-wrap items-center gap-2">
+    {{ copy_form("Try again") }}
+    {{ stored_link("Save the " ~ stored_label ~ " file from the Library instead") }}
+  </div>
+  {%- elif copy_state == "none" %}
+  <p>No {{ copy_label }} copy of this volume is ready.</p>
+  <div class="mt-2 flex flex-wrap items-center gap-2">
+    {{ copy_form("Save to device") }}
+    {{ stored_link("Save the " ~ stored_label ~ " file from the Library instead") }}
+  </div>
+  {%- else %}
+  {%- if copy_state == "unavailable" and reason %}
+  <p>{{ reason }}</p>
+  {%- else %}
+  <p>Your preferred format is the format of the Library file.</p>
+  {%- endif %}
+  <div class="mt-2 flex flex-wrap items-center gap-2">
+    <a href="{{ stored_url }}" download class="{{ link_class }}">Save the {{ stored_label }} file</a>
+  </div>
+  {%- endif %}
+</div>

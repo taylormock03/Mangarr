@@ -191,6 +191,9 @@ class ConverterRunnerProtocol(Protocol):
     # Returns the converted file; raises ConversionError and keeps the EPUB on failure.
     async def convert(self, epub_path: Path, target_format: str) -> Path: ...
 
+    # Writes a converted copy to output and keeps the source; raises ConversionError on failure.
+    async def convert_copy(self, source: Path, target_format: str, output: Path) -> Path: ...
+
     async def embed_cover(self, file_path: Path, cover_path: Path) -> None: ...
 
 

@@ -25,9 +25,12 @@ from app.constants import (
 from app.routers import setup as setup_router
 from app.routers.auth_routes import SIGN_OUT_PATH
 from app.routers.profile import (
+    FORMAT_CLEARED_MESSAGE,
+    FORMAT_PATH,
     PASSWORD_CHANGED_MESSAGE,
     PASSWORD_MISMATCH_MESSAGE,
     PASSWORD_PATH,
+    UNKNOWN_FORMAT_MESSAGE,
     WRONG_CURRENT_PASSWORD_MESSAGE,
 )
 from app.routers.setup import PASSWORDS_DIFFER_MESSAGE, SETUP_DONE_MESSAGE
@@ -820,6 +823,79 @@ def test_password_change_without_a_csrf_token_is_rejected(web_client, db_session
 
     assert response.status_code == 403
     assert auth.verify_password(TEST_PASSWORD, _load_user(db_session_factory, client.user.id).password_hash)
+
+
+def _format_options(html: str) -> list[tuple[str, str, bool]]:
+    """The (value, label, selected) options of the preferred format select."""
+    select_html = re.search(r'<select[^>]*name="preferred_format".*?</select>', html, re.S)
+    assert select_html, "the page has no preferred format select"
+    return [
+        (value, label.strip(), bool(selected))
+        for value, selected, label in re.findall(
+            r'<option value="([^"]*)"( selected)?>([^<]*)</option>', select_html.group(0)
+        )
+    ]
+
+
+def test_the_profile_offers_the_formats_with_the_library_file_as_the_default(web_client):
+    response = _get(web_client(STANDARD), PROFILE)
+
+    assert _format_options(response.text) == [
+        ("", "Same as the library file", True),
+        ("epub", "EPUB", False),
+        ("cbz", "CBZ", False),
+        ("pdf", "PDF", False),
+        ("mobi", "MOBI", False),
+        ("azw3", "AZW3", False),
+    ]
+    assert f'action="{FORMAT_PATH}"' in response.text
+
+
+@pytest.mark.parametrize("htmx", [False, True], ids=["full-page", "htmx"])
+def test_saving_a_preferred_format_stores_it_for_this_user_only(web_client, db_session_factory, htmx):
+    client = web_client(STANDARD)
+    other = web_client(STANDARD)
+
+    response = _post(client, FORMAT_PATH, {"preferred_format": "mobi"}, headers=HTMX if htmx else {})
+
+    assert response.status_code == 200
+    assert "Save to device now gives you MOBI files." in response.text
+    assert ("<html" in response.text.lower()) is not htmx
+    assert ("mobi", "MOBI", True) in _format_options(response.text)
+    assert _load_user(db_session_factory, client.user.id).preferred_format == "mobi"
+    assert _load_user(db_session_factory, other.user.id).preferred_format is None
+    assert ("mobi", "MOBI", True) in _format_options(_get(client, PROFILE).text)
+
+
+def test_choosing_the_library_file_clears_the_preference(web_client, db_session_factory):
+    client = web_client(STANDARD, preferred_format="pdf")
+
+    response = _post(client, FORMAT_PATH, {"preferred_format": ""}, headers=HTMX)
+
+    assert response.status_code == 200
+    assert FORMAT_CLEARED_MESSAGE in response.text
+    assert _load_user(db_session_factory, client.user.id).preferred_format is None
+
+
+@pytest.mark.parametrize("htmx", [False, True], ids=["full-page", "htmx"])
+def test_an_unknown_format_is_rejected_and_not_stored(web_client, db_session_factory, htmx):
+    client = web_client(STANDARD, preferred_format="pdf")
+
+    response = _post(client, FORMAT_PATH, {"preferred_format": "docx"}, headers=HTMX if htmx else {})
+
+    assert response.status_code == 422
+    assert UNKNOWN_FORMAT_MESSAGE in response.text
+    assert _load_user(db_session_factory, client.user.id).preferred_format == "pdf"
+
+
+def test_saving_a_format_without_a_csrf_token_is_rejected(web_client, db_session_factory):
+    client = web_client(STANDARD)
+    del client.headers[CSRF_HEADER_NAME]
+
+    response = _post(client, FORMAT_PATH, {"preferred_format": "mobi"})
+
+    assert response.status_code == 403
+    assert _load_user(db_session_factory, client.user.id).preferred_format is None
 
 
 # Security headers

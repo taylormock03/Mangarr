@@ -1,0 +1,21 @@
+{#
+  Full-page Save to device panel, used when JavaScript or htmx is unavailable.
+  Context: the `manga/_device_copy.html` context, plus `manga`, `title` and `unknown_label`.
+#}
+{% extends "base.html" %}
+{% block title %}Save to device · {{ title }} · Mangarr{% endblock %}
+{% block content %}
+{%- set name = "Unknown volume" if volume.volume_label == unknown_label else "Volume " ~ volume.volume_label -%}
+<section aria-labelledby="device-copy-heading" class="mx-auto w-full max-w-xl">
+  <h1 id="device-copy-heading" class="break-words text-2xl font-bold tracking-tight text-white">{{ title }}: {{ name }}</h1>
+  {#- The panel's buttons target this element, as they do on the manga's page. #}
+  <div id="volume-{{ volume.id }}-panel" class="mt-4" aria-live="polite">{% include "manga/_device_copy.html" %}</div>
+  <div class="mt-4 flex flex-wrap items-center gap-2">
+    {%- if polling %}
+    <a href="{{ copy_url }}" class="text-sm text-slate-300 underline hover:text-white">Refresh</a>
+    {%- endif %}
+    <a href="{{ constants.MANGA_DETAIL.format(manga_id=manga.id) }}"
+       class="text-sm text-slate-300 underline hover:text-white">Back to {{ title | truncate(60) }}</a>
+  </div>
+</section>
+{% endblock %}

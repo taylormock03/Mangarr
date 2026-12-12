@@ -17,7 +17,10 @@ from services.database_utils import run_write, session_scope
 KIND_BULK_ADD = "bulk_add"
 KIND_CHECK_NOW = "check_now"
 KIND_RENAME = "rename"
-KINDS = frozenset({KIND_BULK_ADD, KIND_CHECK_NOW, KIND_RENAME})
+KIND_DEVICE_COPY = "device_copy"
+KINDS = frozenset({KIND_BULK_ADD, KIND_CHECK_NOW, KIND_RENAME, KIND_DEVICE_COPY})
+# Kinds where a second request for the same scope joins the active one instead of repeating the work.
+REUSED_KINDS = frozenset({KIND_CHECK_NOW, KIND_DEVICE_COPY})
 
 STATE_PENDING = "pending"
 STATE_RUNNING = "running"
@@ -50,7 +53,7 @@ def _create_in(
     # The model has no user column; handlers read the submitter from the payload.
     payload = {**(payload or {}), "user_id": user_id}
     now = utc_now()
-    if kind != KIND_CHECK_NOW:
+    if kind not in REUSED_KINDS:
         req = WorkerRequest(
             kind=kind, scope=scope, payload=payload, state=STATE_PENDING, created_at=now, updated_at=now
         )
@@ -83,7 +86,7 @@ def create(
     *,
     session_factory: Optional[sessionmaker] = None,
 ) -> WorkerRequest:
-    """Create a pending request; a check-now request reuses the active one for the same scope."""
+    """Create a pending request; a check-now or device-copy request reuses the active one for the same scope."""
     return run_write(lambda s: _create_in(s, kind, scope, payload, user_id), session_factory)
 
 
@@ -108,6 +111,22 @@ def find_active(
     """Return the oldest pending or running request of ``kind`` for ``scope``, if any."""
     with session_scope(session_factory) as session:
         return session.scalars(_active_select(kind, _scope_value(scope)).limit(1)).first()
+
+
+def find_latest(
+    kind: str, scope: Any, *, session_factory: Optional[sessionmaker] = None
+) -> Optional[WorkerRequest]:
+    """Return the newest request of ``kind`` for ``scope`` in any state, if any."""
+    scope = _scope_value(scope)
+    scope_match = WorkerRequest.scope.is_(None) if scope is None else WorkerRequest.scope == scope
+    query = (
+        select(WorkerRequest)
+        .where(WorkerRequest.kind == kind, scope_match)
+        .order_by(WorkerRequest.created_at.desc(), WorkerRequest.id.desc())
+        .limit(1)
+    )
+    with session_scope(session_factory) as session:
+        return session.scalars(query).first()
 
 
 def claim_next(now: datetime, *, session_factory: Optional[sessionmaker] = None) -> Optional[WorkerRequest]:

@@ -70,6 +70,9 @@ USERS = [
      "2026-10-03 12:00:00.000003", None),
 ]
 
+# The legacy columns, so the rows compare unchanged after revisions that add user columns.
+USER_COLUMNS = "id, username, email, password_hash, is_active, is_superuser, created_at, updated_at"
+
 LEGACY_SETTINGS = (1, "epub-volume", "english", "./user-files", 12, 0, "high", "2026-11-01 04:04:10.891797")
 
 MANGA = [
@@ -148,7 +151,7 @@ def test_upgrade_records_expected_schema_revision(upgraded_db):
 
 
 def test_upgrade_keeps_every_user_unchanged(upgraded_db):
-    assert _rows(upgraded_db, "SELECT * FROM users ORDER BY id") == USERS
+    assert _rows(upgraded_db, f"SELECT {USER_COLUMNS} FROM users ORDER BY id") == USERS
 
 
 def test_upgrade_keeps_settings_values_in_their_new_columns(upgraded_db):
@@ -210,7 +213,7 @@ def test_upgrade_of_a_copy_of_the_real_legacy_database_keeps_its_rows(tmp_dir):
     shutil.copyfile(source, path)
     # user_id is left out: the real file's manga may point at a deleted user, which the upgrade clears.
     manga_columns = ", ".join(column for column in MANGA_COLUMNS if column != "user_id")
-    users_before = _rows(path, "SELECT * FROM users ORDER BY id")
+    users_before = _rows(path, f"SELECT {USER_COLUMNS} FROM users ORDER BY id")
     manga_before = _rows(path, f"SELECT {manga_columns} FROM manga ORDER BY id")
     settings_before = _rows(path, "SELECT download_directory, check_frequency_hours, auto_download, updated_at"
                                   " FROM app_settings")
@@ -218,7 +221,7 @@ def test_upgrade_of_a_copy_of_the_real_legacy_database_keeps_its_rows(tmp_dir):
     command.upgrade(_alembic_config(path), "head")
 
     assert _rows(path, "SELECT version_num FROM alembic_version") == [(EXPECTED_SCHEMA_REVISION,)]
-    assert _rows(path, "SELECT * FROM users ORDER BY id") == users_before
+    assert _rows(path, f"SELECT {USER_COLUMNS} FROM users ORDER BY id") == users_before
     assert _rows(path, f"SELECT {manga_columns} FROM manga ORDER BY id") == manga_before
     assert _rows(path, "SELECT library_root, check_interval, auto_download, updated_at"
                        " FROM app_settings") == settings_before
@@ -385,3 +388,28 @@ def test_downgrade_to_the_previous_revision_drops_the_page_and_progress_columns(
     assert "progress" not in _columns(upgraded_db, "download_jobs")
     assert _rows(upgraded_db, "SELECT id, chapter_number FROM chapters") == [(1, "1")]
     assert _rows(upgraded_db, "SELECT id, state FROM download_jobs") == [(1, "queued")]
+
+
+# --- preferred format for saving to the device ------------------------------------
+
+FORMAT_PREVIOUS_REVISION = "0006_download_progress"
+
+
+def test_upgrade_adds_an_empty_preferred_format_for_every_user(upgraded_db):
+    assert "preferred_format" in _columns(upgraded_db, "users")
+    assert _rows(upgraded_db, "SELECT id, preferred_format FROM users ORDER BY id") == [(1, None), (2, None)]
+
+
+def test_downgrade_to_the_previous_revision_drops_the_preferred_format_and_keeps_the_users(upgraded_db):
+    with closing(sqlite3.connect(upgraded_db)) as connection, connection:
+        connection.execute("UPDATE users SET preferred_format = 'mobi' WHERE id = 1")
+        connection.execute(
+            "INSERT INTO user_sessions (user_id, token_hash, is_valid, expires_at)"
+            " VALUES (1, 'hash', 1, '2027-01-01 00:00:00.000000')"
+        )
+
+    command.downgrade(_alembic_config(upgraded_db), FORMAT_PREVIOUS_REVISION)
+
+    assert "preferred_format" not in _columns(upgraded_db, "users")
+    assert _rows(upgraded_db, f"SELECT {USER_COLUMNS} FROM users ORDER BY id") == USERS
+    assert _rows(upgraded_db, "SELECT user_id, token_hash FROM user_sessions") == [(1, "hash")]

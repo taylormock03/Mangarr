@@ -112,6 +112,12 @@ class FakeConverterRunner(Recorder):
             output.write_bytes(b"fake " + target_format.encode())
         return output
 
+    async def convert_copy(self, source: Path, target_format: str, output: Path) -> Path:
+        self._record("convert_copy", source=source, target_format=target_format, output=output)
+        output.parent.mkdir(parents=True, exist_ok=True)
+        output.write_bytes(b"fake copy " + target_format.lower().encode())
+        return output
+
     async def embed_cover(self, file_path: Path, cover_path: Path) -> None:
         self._record("embed_cover", file_path=file_path, cover_path=cover_path)
 

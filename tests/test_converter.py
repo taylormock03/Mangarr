@@ -370,3 +370,69 @@ async def test_embed_cover_timeout_kills_ebook_meta(data_dir, calibre, tmp_dir):
     with pytest.raises(ConversionError, match="ebook-meta timed out"):
         await converter.embed_cover(volume, cover)
     assert calibre.processes[0].signals == [signal.SIGKILL]
+
+
+# Copies for Save to device leave the Library file as it is.
+
+
+@pytest.fixture
+def copy_output(data_dir):
+    return data_dir / "device-copies" / "1" / "0123456789abcdef.mobi"
+
+
+async def test_convert_copy_converts_in_the_work_folder_and_installs_the_copy(
+    converter, calibre, data_dir, epub, copy_output
+):
+    result = await converter.convert_copy(epub, "mobi", copy_output)
+
+    work = calibre.work_dirs_seen[0]
+    assert work.parent == temp_dir(data_dir)
+    assert calibre.calls == [
+        ["ebook-meta", str(epub), "--get-cover", str(work / "cover.jpg")],
+        ["ebook-convert", str(epub), str(work / "output.mobi"), "--cover", str(work / "cover.jpg")],
+    ]
+    assert result == copy_output
+    assert copy_output.read_bytes() == b"converted"
+    assert sorted(path.name for path in copy_output.parent.iterdir()) == [copy_output.name]
+    assert _temp_entries(data_dir) == []
+
+
+async def test_convert_copy_keeps_the_source(converter, epub, copy_output):
+    await converter.convert_copy(epub, "mobi", copy_output)
+
+    assert epub.read_bytes() == b"epub"
+    assert sorted(path.name for path in epub.parent.iterdir()) == [epub.name]
+
+
+@pytest.mark.parametrize(("source_suffix", "target"), [(".cbz", "epub"), (".pdf", "azw3"), (".mobi", "pdf")])
+async def test_convert_copy_reads_every_format_calibre_reads(converter, calibre, epub, data_dir, source_suffix, target):
+    source = epub.with_suffix(source_suffix)
+    source.write_bytes(b"book")
+    output = data_dir / "device-copies" / "1" / f"0123456789abcdef.{target}"
+
+    await converter.convert_copy(source, target, output)
+
+    assert calibre.calls[-1][:2] == ["ebook-convert", str(source)]
+    assert output.read_bytes() == b"converted"
+
+
+@pytest.mark.parametrize("target", ["cbz", "epub", "docx"])
+async def test_convert_copy_rejects_cbz_the_source_format_and_unknown_targets(
+    converter, calibre, epub, copy_output, target
+):
+    with pytest.raises(ConversionError, match="Unsupported conversion format"):
+        await converter.convert_copy(epub, target, copy_output.with_suffix("." + target))
+    assert calibre.calls == []
+
+
+async def test_convert_copy_failure_raises_and_leaves_no_copy(converter, calibre, data_dir, epub, copy_output):
+    calibre.queue()
+    calibre.queue(returncode=2, stderr=b"Traceback\nValueError: bad epub\n")
+
+    with pytest.raises(ConversionError, match=r"^ebook-convert failed with exit code 2: Traceback"):
+        await converter.convert_copy(epub, "mobi", copy_output)
+
+    assert not copy_output.exists()
+    assert not copy_output.parent.exists() or list(copy_output.parent.iterdir()) == []
+    assert epub.read_bytes() == b"epub"
+    assert _temp_entries(data_dir) == []

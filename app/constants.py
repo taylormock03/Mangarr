@@ -29,6 +29,9 @@ CHECK_NOW_MANGA = "/checks/now/{manga_id}"
 
 MANGA_DETAIL = "/manga/{manga_id}"
 MANGA_VOLUME_FILE = "/manga/{manga_id}/volumes/{volume_id}/file"
+# A copy of the volume file in the signed-in user's preferred format, made by the Background_Worker.
+MANGA_VOLUME_DEVICE_COPY = "/manga/{manga_id}/volumes/{volume_id}/device-copy"
+MANGA_VOLUME_DEVICE_COPY_FILE = MANGA_VOLUME_DEVICE_COPY + "/file"
 
 MANAGE_DELETE_MANGA = "/manage/manga/{manga_id}/delete"
 MANAGE_CUSTOM_TITLE = "/manage/manga/{manga_id}/custom-title"

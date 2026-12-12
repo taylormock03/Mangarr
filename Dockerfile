@@ -28,6 +28,10 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 COPY --from=builder /opt/venv /opt/venv
 COPY requirements.txt requirements-dev.txt /tmp/
 RUN pip install -r /tmp/requirements-dev.txt
+# The release notes tests build throwaway git repositories.
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends git \
+    && rm -rf /var/lib/apt/lists/*
 # Not root, so the tests that check permission errors see them.
 RUN groupadd --system --gid 1000 mangarr \
     && useradd --system --uid 1000 --gid mangarr --create-home --home-dir /home/mangarr mangarr \

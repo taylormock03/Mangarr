@@ -5,6 +5,7 @@ Mangarr is a self-hosted manga library manager for MangaDex. You search MangaDex
 ## Features
 
 - Search MangaDex by title or author, with tag and status filters, and add one series or up to 50 at once.
+- Press Random beside Search to see up to 5 random manga from MangaDex. Each one has the usual Add button, and nothing is added to the library until you press it. MangaDex cannot pick random manga in a given language, so Mangarr asks up to 8 times and skips manga that list no chapters in the preferred language. If fewer than 5 turn up, the results say so; press Random again for more.
 - Download volumes with [mangadex-downloader](https://github.com/mansuf/mangadex-downloader), then convert them to EPUB, CBZ, PDF, MOBI or AZW3 with Calibre. You can set the format for each series.
 - Scheduled update checks that queue newly released volumes. You can also start a check by hand.
 - A library dashboard and a detail page for each series, with custom titles, renaming, and deleting series or volumes (with or without their files).

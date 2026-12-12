@@ -24,7 +24,18 @@ RESULT_WINDOW = 10_000
 NARROW_SEARCH_MESSAGE = "No more results can be shown. Please narrow your search."
 NO_MATCHING_AUTHOR_MESSAGE = "No matching author or artist was found."
 
-SearchMode = Literal["title", "author"]
+RANDOM_COUNT = 5
+# MangaDex's random endpoint cannot be limited to a language, so a few extra picks make up for skipped ones.
+RANDOM_ATTEMPTS = 8
+RANDOM_FEW_MESSAGE = (
+    "Only {kept} random manga with chapters in {language} turned up in {attempts} tries. "
+    "Press Random again for more."
+)
+RANDOM_NONE_MESSAGE = (
+    "None of the {attempts} random manga MangaDex returned have chapters in {language}. Press Random again."
+)
+
+SearchMode = Literal["title", "author", "random"]
 
 
 @dataclass(frozen=True)
@@ -113,6 +124,35 @@ class SearchService:
             return self._beyond_window("author", query, page, offset, [], [])
         result = await self.client.search_author(query, offset, PAGE_SIZE)
         return self._finish("author", query, page, result, [], [], user_id)
+
+    async def random_manga(self, language: str) -> SearchResults:
+        """Pick random MangaDex manga that list chapters in ``language``; nothing is recorded or added."""
+        picked: dict[str, MangaMeta] = {}
+        attempts = 0
+        while attempts < RANDOM_ATTEMPTS and len(picked) < RANDOM_COUNT:
+            attempts += 1
+            meta = await self.client.get_random_manga()
+            # None means MangaDex did not list languages; the hosted-chapters marker still checks it.
+            if meta.available_languages is not None and language not in meta.available_languages:
+                continue
+            picked.setdefault(meta.id, meta)
+        message = None
+        if not picked:
+            message = RANDOM_NONE_MESSAGE.format(attempts=attempts, language=language)
+        elif len(picked) < RANDOM_COUNT:
+            message = RANDOM_FEW_MESSAGE.format(kept=len(picked), attempts=attempts, language=language)
+        library_ids = self._library_ids(list(picked))
+        items = [SearchResult(meta, library_ids.get(meta.id)) for meta in picked.values()]
+        return SearchResults(
+            mode="random",
+            query="",
+            page=1,
+            items=items,
+            total=len(items),
+            offset=0,
+            limit=RANDOM_COUNT,
+            message=message,
+        )
 
     def _beyond_window(
         self,

@@ -484,6 +484,13 @@ class MangaDexClient:
             f"/manga/{_segment(manga_id)}", params, lambda payload: _parse_manga(_entity(payload, "manga"))
         )
 
+    async def get_random_manga(self) -> MangaMeta:
+        # No contentRating[] is sent, so MangaDex's default ratings apply as in the title search.
+        params = [("includes[]", include) for include in MANGA_INCLUDES]
+        return await self._get_parsed(
+            "/manga/random", params, lambda payload: _parse_manga(_entity(payload, "random manga"))
+        )
+
     async def _chapter_feed(self, manga_id: str, language: str, external: bool) -> list[ChapterMeta]:
         path = f"/manga/{_segment(manga_id)}/feed"
         chapters: list[ChapterMeta] = []

@@ -11,7 +11,7 @@ import pytest
 
 from app import MANGADEX_UNAVAILABLE_MESSAGE, STATIC_DIR, create_app
 from app.constants import CSRF_HEADER_NAME, LIBRARY_ADD, LIBRARY_BULK_ADD, MANGA_DETAIL, SEARCH, SESSION_COOKIE_NAME
-from app.routers.search import PLACEHOLDER_COVER_URL, SEARCH_COVER, SEARCH_HOSTED, SEARCH_RESULTS
+from app.routers.search import PLACEHOLDER_COVER_URL, SEARCH_COVER, SEARCH_HOSTED, SEARCH_RANDOM, SEARCH_RESULTS
 from models.models import Manga, UserMangaSearch
 from services import worker_requests
 from services.cover_cache import CoverCache
@@ -24,11 +24,13 @@ from services.errors import (
 )
 from services.interfaces import AppServices, ChapterMeta, MangaMeta, Tag
 from services.mangadex_client import MangaDexClient
+from services.search_service import RANDOM_FEW_MESSAGE, RANDOM_NONE_MESSAGE
 from tests.fakes import (
     FakeClock,
     FakeDownloadQueue,
     MangaDexMock,
     mangadex_collection,
+    mangadex_entity,
     mangadex_error,
 )
 from tests.fixtures.web import TEST_SECRET_KEY, WebClient, create_signed_in_user
@@ -281,6 +283,7 @@ def test_page_links_point_at_the_full_page_and_load_the_partial(client, mangadex
         SEARCH_RESULTS,
         SEARCH_COVER.format(manga_id=SKY_ID, file_name="sky.jpg"),
         SEARCH_HOSTED.format(manga_id=SKY_ID),
+        SEARCH_RANDOM,
     ],
 )
 def test_signed_out_requests_never_reach_the_search(web_client, mangadex, path):
@@ -294,6 +297,7 @@ def test_signed_out_requests_never_reach_the_search(web_client, mangadex, path):
     assert partial.status_code == 401 and partial.headers["HX-Redirect"] == "/sign-in"
     assert mangadex.calls_to("search_title") == []
     assert mangadex.calls_to("count_hosted_chapters") == []
+    assert mangadex.calls_to("get_random_manga") == []
 
 
 # --- invalid queries -------------------------------------------------------------------------------------
@@ -541,6 +545,148 @@ def test_a_search_works_again_once_mangadex_recovers(client, mangadex):
     assert response.status_code == 200 and "Blue Sky" in response.text
 
 
+# --- random manga ----------------------------------------------------------------------------------------
+
+
+def _random_meta(number: int, languages: Optional[tuple[str, ...]] = ("en",)) -> MangaMeta:
+    return MangaMeta(
+        id=f"66666666-0000-4000-8000-{number:012d}",
+        title=f"Random Pick {number}",
+        titles={"en": f"Random Pick {number}"},
+        original_language="ja",
+        description="",
+        status="ongoing",
+        year=None,
+        available_languages=languages,
+    )
+
+
+def manga_count(db_session_factory) -> int:
+    with db_session_factory() as session:
+        return session.query(Manga).count()
+
+
+def test_the_search_form_offers_a_random_button(client):
+    html = client.get(SEARCH).text
+
+    (link,) = [link for link in elements(html, "a") if link.get("href") == SEARCH_RANDOM]
+    assert link["hx-get"] == SEARCH_RANDOM
+    assert link["hx-target"] == "#search-results"
+    assert ">Random</a>" in html
+
+
+def test_random_shows_up_to_five_manga_each_with_an_add_button(client, mangadex, db_session_factory):
+    mangadex.random_manga = [_random_meta(number) for number in range(7)]
+
+    response = client.get(SEARCH_RANDOM, headers=HTMX)
+
+    assert response.status_code == 200
+    html = response.text
+    assert "<html" not in html
+    assert "Random manga" in html and "manga found" not in html
+    assert [number for number in range(7) if f"Random Pick {number}" in html] == [0, 1, 2, 3, 4]
+    assert len(elements(html, "form", action=LIBRARY_ADD)) == 5
+    assert {field["value"] for field in elements(html, "input", name="ref")} == {
+        _random_meta(number).id for number in range(5)
+    }
+    assert len(mangadex.calls_to("get_random_manga")) == 5
+    # Nothing is added until the user presses Add.
+    assert manga_count(db_session_factory) == 0
+    assert "HX-Push-Url" not in response.headers
+
+
+def test_random_marks_a_library_manga_in_library(client, mangadex, moon_in_library):
+    mangadex.random_manga = [MOON, SKY]
+
+    html = client.get(SEARCH_RANDOM, headers=HTMX).text
+
+    assert "In library" in html
+    assert [link["href"] for link in elements(html, "a") if link["href"].startswith("/manga/")] == [
+        MANGA_DETAIL.format(manga_id=moon_in_library)
+    ]
+    assert {field["value"] for field in elements(html, "input", name="ref")} == {SKY_ID}
+
+
+def test_random_leaves_out_manga_without_chapters_in_the_preferred_language_and_says_so(client, mangadex):
+    mangadex.random_manga = [_random_meta(0), _random_meta(1, ("ja",)), _random_meta(2)]
+
+    html = client.get(SEARCH_RANDOM, headers=HTMX).text
+
+    assert "Random Pick 0" in html and "Random Pick 2" in html
+    assert "Random Pick 1" not in html
+    assert RANDOM_FEW_MESSAGE.format(kept=2, attempts=8, language="en") in html
+
+    mangadex.random_manga = [_random_meta(1, ("ja",))]
+
+    html = client.get(SEARCH_RANDOM, headers=HTMX).text
+
+    assert "Random Pick 1" not in html
+    assert RANDOM_NONE_MESSAGE.format(attempts=8, language="en") in html
+    assert "No manga matched your search." not in html
+
+
+def test_random_results_load_the_hosted_chapters_marker(client, mangadex):
+    external_only = mangadex.add_manga(
+        _random_meta(0), chapters=[_chapter("ext-1", "https://publisher.example/1")]
+    )
+    unlisted = mangadex.add_manga(_random_meta(1, None))
+    mangadex.random_manga = [external_only, unlisted]
+
+    html = client.get(SEARCH_RANDOM, headers=HTMX).text
+
+    for meta in (external_only, unlisted):
+        (placeholder,) = elements(html, "p", hx_get=_hosted_url(meta.id))
+        assert placeholder["hx-trigger"] == "load"
+    assert NO_HOSTED_MARKER in client.get(_hosted_url(external_only.id), headers=HTMX).text
+
+
+def test_random_stops_after_eight_attempts(client, mangadex):
+    mangadex.random_manga = [SKY]
+
+    html = client.get(SEARCH_RANDOM, headers=HTMX).text
+
+    assert len(mangadex.calls_to("get_random_manga")) == 8
+    assert len(elements(html, "input", name="ref")) == 1
+    assert RANDOM_FEW_MESSAGE.format(kept=1, attempts=8, language="en") in html
+
+
+def test_random_without_htmx_renders_the_full_page(client, mangadex):
+    mangadex.random_manga = [SKY]
+
+    response = client.get(SEARCH_RANDOM)
+
+    assert response.status_code == 200
+    assert "<html" in response.text
+    assert len(elements(response.text, "form", role="search")) == 1
+    results = results_area(response.text)
+    assert "Random manga" in results and "Blue Sky" in results
+
+
+def test_random_is_not_recorded_in_search_history(client, mangadex, db_session_factory):
+    mangadex.random_manga = [SKY, STAR]
+
+    client.get(SEARCH_RANDOM, headers=HTMX)
+    client.get(SEARCH_RANDOM)
+
+    assert search_history(db_session_factory) == []
+
+
+def test_a_failed_random_lookup_shows_mangadex_unavailable(client, mangadex):
+    mangadex.random_manga = [SKY]
+    mangadex.fail("get_random_manga", MangaDexUnavailableError("down"))
+
+    partial = client.get(SEARCH_RANDOM, headers=HTMX)
+    page_response = client.get(SEARCH_RANDOM)
+
+    assert partial.status_code == 503
+    assert MANGADEX_UNAVAILABLE_MESSAGE in partial.text
+    assert partial.headers["HX-Retarget"] == "#search-results"
+    assert partial.headers["HX-Reswap"] == "innerHTML"
+    assert page_response.status_code == 503
+    assert MANGADEX_UNAVAILABLE_MESSAGE in results_area(page_response.text)
+    assert len(elements(page_response.text, "form", role="search")) == 1
+
+
 # --- the real MangaDex_Client and cover cache over a mocked transport ------------------------------------
 
 
@@ -637,6 +783,22 @@ def test_live_server_errors_are_retried_before_mangadex_is_reported_unavailable(
 
     assert response.status_code == 503
     assert len(live.mock.requests_to("/manga")) == 3
+
+
+def test_live_random_asks_the_mangadex_api_for_random_manga(live):
+    live.mock.add(
+        "GET", "/manga/random", *[mangadex_entity(_manga_json(_random_meta(number))) for number in range(5)]
+    )
+
+    response = live.get(SEARCH_RANDOM, headers=HTMX)
+
+    assert response.status_code == 200
+    assert all(f"Random Pick {number}" in response.text for number in range(5))
+    requests = live.mock.requests_to("/manga/random")
+    assert len(requests) == 5
+    for request in requests:
+        assert request.url.params.get_list("includes[]") == ["author", "artist", "cover_art"]
+        assert "contentRating[]" not in request.url.params
 
 
 @pytest.mark.parametrize(

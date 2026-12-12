@@ -435,6 +435,36 @@ async def test_available_languages_of_the_wrong_type_raise_a_data_error(make_cli
         await client.get_manga(MANGA_ID)
 
 
+async def test_a_random_manga_is_parsed_from_the_entity_response(make_client):
+    data = _manga(title="Lucky Pick")
+    data["attributes"]["availableTranslatedLanguages"] = ["en"]
+    client, mock = make_client({("GET", "/manga/random"): mangadex_entity(data)}, role="web")
+
+    meta = await client.get_random_manga()
+
+    assert (meta.id, meta.title, meta.available_languages) == (MANGA_ID, "Lucky Pick", ("en",))
+    (request,) = mock.requests_to("/manga/random")
+    assert request.url.params.get_list("includes[]") == ["author", "artist", "cover_art"]
+    assert "contentRating[]" not in request.url.params
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        pytest.param(mangadex_collection([_manga()]), id="collection-instead-of-entity"),
+        pytest.param({"result": "error", "data": _manga()}, id="result-not-ok"),
+        pytest.param(mangadex_entity({"attributes": {"title": {"en": "Blue Sky"}}}), id="no-id"),
+    ],
+)
+async def test_a_malformed_random_manga_response_raises_a_data_error(make_client, body):
+    client, _ = make_client({("GET", "/manga/random"): body}, role="web")
+
+    with pytest.raises(MangaDexDataError) as caught:
+        await client.get_random_manga()
+
+    assert caught.value.path == "/manga/random"
+
+
 async def test_chapter_page_counts_are_read_from_the_feed(make_client):
     client, _ = make_client({("GET", f"/manga/{MANGA_ID}/feed"): feed_route([HOSTED_ONE_PIECE])})
     (chapter,) = await client.get_chapters(MANGA_ID, "en")

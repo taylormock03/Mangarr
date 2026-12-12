@@ -1,6 +1,6 @@
 {#
   Context: `query` (SearchQuery), `modes`, `statuses`, `tag_groups` (list of (label, tags)),
-  `tags_unavailable`, `errors` (field -> message), `query_max`, `search_url`, `results_url`,
+  `tags_unavailable`, `errors` (field -> message), `query_max`, `search_url`, `results_url`, `random_url`,
   plus everything search/_results.html takes.
 #}
 {% extends "base.html" %}
@@ -41,6 +41,9 @@
       </div>
       <div class="flex items-center gap-2">
         <button type="submit" class="rounded-md bg-brand-600 px-4 py-2 text-sm font-medium text-white hover:bg-brand-500">Search</button>
+        {#- A link, not a submit button, so it skips the required query and sends none of the form's fields. #}
+        <a href="{{ random_url }}" hx-get="{{ random_url }}" hx-target="#search-results" hx-swap="innerHTML" hx-indicator="#search-indicator"
+           class="rounded-md border border-slate-700 px-4 py-2 text-sm font-medium text-slate-300 hover:bg-slate-800 hover:text-white">Random</a>
         <span id="search-indicator" class="htmx-indicator text-sm text-slate-300">Searching…</span>
       </div>
     </div>

@@ -8,8 +8,12 @@
 </div>
 {% elif results is defined and results %}
 <div class="flex flex-wrap items-center justify-between gap-3">
+  {% if results.mode == "random" %}
+  <h2 class="text-lg font-semibold text-white">Random manga</h2>
+  {% else %}
   <h2 class="text-lg font-semibold text-white">Results</h2>
-  {% if results.total %}
+  {% endif %}
+  {% if results.total and results.mode != "random" %}
   <p class="text-sm text-slate-300">{{ results.total }} manga found</p>
   {% endif %}
 </div>

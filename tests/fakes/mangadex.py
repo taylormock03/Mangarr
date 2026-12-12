@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from services.errors import MangaDexNotFoundError
+from services.errors import MangaDexNotFoundError, MangaDexUnavailableError
 from services.interfaces import ChapterMeta, CoverMeta, MangaMeta, SearchPage, Tag
 from tests.fakes._recorder import Recorder
 
@@ -22,6 +22,9 @@ class FakeMangaDexClient(Recorder):
         self.covers: dict[str, list[CoverMeta]] = {}
         self.cover_bytes: dict[tuple[str, str], bytes] = {}
         self.tags: list[Tag] = []
+        # Handed out in turn by get_random_manga, starting again after the last one.
+        self.random_manga: list[MangaMeta] = []
+        self._random_next = 0
 
     def add_manga(
         self,
@@ -70,6 +73,14 @@ class FakeMangaDexClient(Recorder):
             return self.manga[manga_id]
         except KeyError:
             raise MangaDexNotFoundError(f"manga {manga_id} not found") from None
+
+    async def get_random_manga(self) -> MangaMeta:
+        self._record("get_random_manga")
+        if not self.random_manga:
+            raise MangaDexUnavailableError("no random manga registered")
+        meta = self.random_manga[self._random_next % len(self.random_manga)]
+        self._random_next += 1
+        return meta
 
     def _feed(self, manga_id: str, language: str, external: bool) -> list[ChapterMeta]:
         if manga_id not in self.manga:

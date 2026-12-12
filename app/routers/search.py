@@ -25,6 +25,7 @@ logger = logging.getLogger(__name__)
 router = APIRouter()
 
 SEARCH_RESULTS = "/search/results"
+SEARCH_RANDOM = "/search/random"
 SEARCH_COVER = "/search/covers/{manga_id}/{file_name}"
 SEARCH_HOSTED = "/search/hosted-chapters/{manga_id}"
 HOSTED_MARKER_TEMPLATE = "search/_hosted_marker.html"
@@ -198,6 +199,31 @@ _STATUS_DESCRIPTION = (
 _PAGE_DESCRIPTION = "Page of 20 results to show, starting at 1, for searches with more results than one page."
 
 
+async def _page_context(request: Request, services: AppServices, query: SearchQuery) -> dict[str, Any]:
+    context: dict[str, Any] = {
+        "query": query,
+        "modes": MODES,
+        "statuses": STATUSES,
+        "tag_groups": [],
+        "tags_unavailable": False,
+        "errors": {},
+        "error": None,
+        "results": None,
+        "items": [],
+        "search_url": SEARCH,
+        "results_url": SEARCH_RESULTS,
+        "random_url": SEARCH_RANDOM,
+        "query_max": SEARCH_QUERY_MAX,
+    }
+    try:
+        context["tag_groups"] = _tag_groups(await services.mangadex_client.list_tags())
+    except MangaDexError as exc:
+        # Searching without tag filters can still work, so the page is served without them.
+        _log_mangadex_failure(request, exc)
+        context["tags_unavailable"] = True
+    return context
+
+
 @router.get(
     SEARCH,
     summary="Search page",
@@ -216,27 +242,8 @@ async def search_page(
     services: AppServices = Depends(get_services),
     settings: SettingsSnapshot = Depends(get_settings),
 ) -> Response:
-    context: dict[str, Any] = {
-        "query": _raw_query(q or "", mode, tag, status),
-        "modes": MODES,
-        "statuses": STATUSES,
-        "tag_groups": [],
-        "tags_unavailable": False,
-        "errors": {},
-        "error": None,
-        "results": None,
-        "items": [],
-        "search_url": SEARCH,
-        "results_url": SEARCH_RESULTS,
-        "query_max": SEARCH_QUERY_MAX,
-    }
+    context = await _page_context(request, services, _raw_query(q or "", mode, tag, status))
     status_code = 200
-    try:
-        context["tag_groups"] = _tag_groups(await services.mangadex_client.list_tags())
-    except MangaDexError as exc:
-        # Searching without tag filters can still work, so the page is served without them.
-        _log_mangadex_failure(request, exc)
-        context["tags_unavailable"] = True
     if q is not None:
         try:
             query = _parse_query(q, mode, tag, status)
@@ -288,6 +295,42 @@ async def search_results(
         # The address bar follows the results so reloads and shared links show the same search.
         headers={"HX-Push-Url": query.url(SEARCH, current_page)},
     )
+
+
+@router.get(
+    SEARCH_RANDOM,
+    summary="Random manga",
+    description=(
+        "A few random manga from MangaDex with chapters in the preferred language, shown in the search results "
+        "so users can discover manga they would not have searched for and add the ones they like. Nothing is "
+        "added until users choose Add."
+    ),
+)
+async def random_manga(
+    request: Request,
+    services: AppServices = Depends(get_services),
+    settings: SettingsSnapshot = Depends(get_settings),
+) -> Response:
+    service = SearchService(services.mangadex_client)
+    query = SearchQuery()
+    if is_htmx(request):
+        try:
+            results = await service.random_manga(settings.preferred_language)
+        except MangaDexError as exc:
+            _log_mangadex_failure(request, exc)
+            return _results_error(request, MANGADEX_UNAVAILABLE_MESSAGE, 503)
+        # No HX-Push-Url: reloading a random pick would show different manga anyway.
+        return render(request, "search/_results.html", _results_context(query, results, settings))
+    context = await _page_context(request, services, query)
+    status_code = 200
+    try:
+        results = await service.random_manga(settings.preferred_language)
+        context.update(_results_context(query, results, settings))
+    except MangaDexError as exc:
+        _log_mangadex_failure(request, exc)
+        context["error"] = MANGADEX_UNAVAILABLE_MESSAGE
+        status_code = 503
+    return render(request, "search/index.html", context, status_code=status_code)
 
 
 def _results_error(request: Request, message: str, status_code: int) -> Response:

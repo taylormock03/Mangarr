@@ -158,6 +158,21 @@ def register_files(
         raise
 
 
+def find_volume_file(
+    folder: Path, volume_id: int, volumes: list[Volume], preferred_format: str
+) -> Optional[Path]:
+    """Return the ebook file in ``folder`` that belongs to one volume, matched as ``register_files`` does."""
+    found: Optional[Path] = None
+    for path in _scan(folder):
+        label = parse_volume_label(path.name)
+        volume = _match_volume(label, volumes) if label is not None else None
+        if volume is None or volume.id != volume_id:
+            continue
+        if found is None or (_format(path) == preferred_format and _format(found) != preferred_format):
+            found = path
+    return found
+
+
 def refresh_file_states(manga: Any, *, session_factory: Optional[sessionmaker] = None) -> None:
     """Mark each downloaded Volume_Record whose linked file no longer exists as file-not-found."""
     with session_scope(session_factory) as session:

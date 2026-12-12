@@ -6,7 +6,11 @@ open while the Downloader or the Converter runs or while files are touched.
 from __future__ import annotations
 
 import asyncio
+import errno
 import logging
+import os
+import shutil
+from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Awaitable, Callable, Optional
@@ -17,12 +21,13 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from app.validators import is_uuid
 from config.paths import safe_join
-from models.models import DownloadJob, Manga, Volume, utc_now
+from models.models import AppSettings, DownloadJob, Manga, Volume, utc_now
 from services.database_utils import BUSY_TIMEOUT_MS, _is_locked, read_settings_snapshot, run_write, session_scope
 from services.download_progress import ProgressTracker, RunPlan, converting_snapshot, plan_runs
 from services.errors import ConflictError, ConversionError, DownloadError, MangaDexError, NotFoundError
+from services.file_registration import find_volume_file
 from services.interfaces import CancelOutcome, DownloaderResult, DownloadScope, SettingsSnapshot
-from services.library_common import is_converted_format, target_format
+from services.library_common import is_converted_format, manga_folder, target_format
 
 logger = logging.getLogger(__name__)
 
@@ -51,6 +56,9 @@ COVER_FORMATS = frozenset({"epub", "mobi", "azw3"})
 TIMEOUT_MESSAGE = "The Downloader ran longer than 120 minutes and was stopped."
 # Often enough for a bar the pages poll every 5 seconds, rare enough to keep writes cheap.
 PROGRESS_WRITE_SECONDS = 3.0
+# Inside the Library_Root so the finished file moves into place atomically; safe_name strips
+# leading dots, so no manga folder can take this name.
+STAGING_DIR = ".mangarr-staging"
 
 
 def _file_format(volume: Volume) -> str:
@@ -71,13 +79,12 @@ def _active_labels(session: Session, manga_id: int, exclude_job_id: Optional[int
     return {label for labels in session.scalars(query) for label in labels or ()}
 
 
-def _mark_volumes_queued(session: Session, manga_id: int, labels: list[str]) -> None:
-    session.execute(
-        update(Volume)
-        .where(Volume.manga_id == manga_id, Volume.volume_label.in_(labels))
-        .values(file_state=FILE_QUEUED)
-        .execution_options(synchronize_session=False)
-    )
+def _mark_volumes_queued(session: Session, manga_id: int, labels: list[str], keep_linked: bool = False) -> None:
+    query = update(Volume).where(Volume.manga_id == manga_id, Volume.volume_label.in_(labels))
+    if keep_linked:
+        # A single-volume re-download is staged, so the current file stays in use until it is replaced.
+        query = query.where(~((Volume.file_state == FILE_DOWNLOADED) & Volume.file_path.is_not(None)))
+    session.execute(query.values(file_state=FILE_QUEUED).execution_options(synchronize_session=False))
 
 
 def _release_volumes(session: Session, job: DownloadJob) -> None:
@@ -205,7 +212,7 @@ class DownloadManager:
         )
         session.add(job)
         if scope != SCOPE_CONVERT:
-            _mark_volumes_queued(session, manga_id, labels)
+            _mark_volumes_queued(session, manga_id, labels, keep_linked=scope == SCOPE_ONE)
         session.flush()
         return job.id
 
@@ -271,7 +278,7 @@ class DownloadManager:
         if labels != list(job.volume_labels or ()):
             job.volume_labels = labels
         if job.scope != SCOPE_CONVERT and labels:
-            _mark_volumes_queued(session, job.manga_id, labels)
+            _mark_volumes_queued(session, job.manga_id, labels, keep_linked=job.scope == SCOPE_ONE)
 
     # --- Background_Worker side --------------------------------------------
 
@@ -300,7 +307,7 @@ class DownloadManager:
 
     def recover_on_startup(self) -> int:
         """Return every downloading or converting job to queued; such a job was interrupted."""
-        return run_write(
+        recovered = run_write(
             lambda s: s.execute(
                 update(DownloadJob)
                 .where(DownloadJob.state.in_(RUNNING_STATES))
@@ -309,6 +316,22 @@ class DownloadManager:
             ).rowcount,
             self._session_factory,
         )
+        self._remove_staging_root()
+        return recovered
+
+    def _remove_staging_root(self) -> None:
+        # No job is running here, and a requeued job starts its staging again from scratch.
+        try:
+            with session_scope(self._session_factory) as session:
+                # Read directly, so recovery never creates the settings row.
+                root = session.scalar(select(AppSettings.library_root).where(AppSettings.id == 1)) or ""
+            if not root.strip():
+                return
+            staging = safe_join(root, STAGING_DIR)
+            if staging.exists():
+                shutil.rmtree(staging)
+        except Exception as exc:
+            logger.warning("Could not remove leftover staged downloads: %s", exc)
 
     def check_cancel(self) -> bool:
         """Stop the running subprocess when the current job has been asked to cancel."""
@@ -354,46 +377,13 @@ class DownloadManager:
             return self._finish(job, STATE_FAILED, ctx, "The stored MangaDex ID is not a valid UUID.")
         # None when a cancel cut the lookup short; the loop below then sees the cancel.
         groups = await self._watched(job.id, ctx, self._external_only_groups(manga, settings, ctx)) or ()
-        ranges = self._volume_ranges(job)
-        tracker = ProgressTracker(self._plan_progress(job, settings, ranges))
+        linked = self._linked_volume(job)
+        if linked is not None:
+            return await self._run_staged_download(job, manga, settings, ctx, groups, linked)
         writer = _ProgressWriter(self, job.id, ctx)
-        writer.offer(tracker.snapshot(), force=True)
-        error: Optional[str] = None
-        for index, volume_range in enumerate(ranges):
-            if self._cancel_seen or self._cancel_flag(job.id):
-                self._cancel_seen = True
-                break
-            tracker.start_run(index)
-            try:
-                result = await self._watched(
-                    job.id,
-                    ctx,
-                    ctx.downloader.run(
-                        manga,
-                        settings,
-                        volume_range,
-                        group_blacklist=groups,
-                        on_line=self._progress_callback(job.id, tracker, writer),
-                    ),
-                    ctx.downloader.terminate,
-                )
-            except (DownloadError, ValueError, OSError) as exc:
-                error = str(exc) or exc.__class__.__name__
-                tracker.end_run(success=False)
-                writer.offer(tracker.snapshot(), force=True)
-                break
-            succeeded = result is not None and not result.terminated and _downloader_error(result) is None
-            tracker.end_run(success=succeeded)
-            writer.offer(tracker.snapshot(), force=True)
-            if self._cancel_seen:
-                break
-            if result.terminated and not result.timed_out:
-                # Stopped from outside without a cancel request, i.e. the worker is shutting down.
-                self._requeue(job.id, ctx)
-                return STATE_QUEUED
-            error = _downloader_error(result)
-            if error:
-                break
+        error, requeued = await self._download_ranges(job, manga, settings, ctx, groups, writer)
+        if requeued:
+            return STATE_QUEUED
         # Files finished before a cancel or a failure are still linked.
         files = self._register(manga, job, ctx)
         if self._cancel_seen:
@@ -426,6 +416,188 @@ class DownloadManager:
         if errors:
             return self._finish(job, STATE_FAILED, ctx, "\n".join(errors))
         return self._finish(job, STATE_COMPLETED, ctx)
+
+    async def _download_ranges(
+        self,
+        job: DownloadJob,
+        manga: Manga,
+        settings: SettingsSnapshot,
+        ctx: Any,
+        groups: tuple[str, ...],
+        writer: _ProgressWriter,
+        downloader_settings: Optional[SettingsSnapshot] = None,
+    ) -> tuple[Optional[str], bool]:
+        """Run the Downloader for each of the job's volume ranges; return the error and whether the job was requeued."""
+        ranges = self._volume_ranges(job)
+        tracker = ProgressTracker(self._plan_progress(job, settings, ranges))
+        writer.offer(tracker.snapshot(), force=True)
+        for index, volume_range in enumerate(ranges):
+            if self._cancel_seen or self._cancel_flag(job.id):
+                self._cancel_seen = True
+                break
+            tracker.start_run(index)
+            try:
+                result = await self._watched(
+                    job.id,
+                    ctx,
+                    ctx.downloader.run(
+                        manga,
+                        downloader_settings or settings,
+                        volume_range,
+                        group_blacklist=groups,
+                        on_line=self._progress_callback(job.id, tracker, writer),
+                    ),
+                    ctx.downloader.terminate,
+                )
+            except (DownloadError, ValueError, OSError) as exc:
+                tracker.end_run(success=False)
+                writer.offer(tracker.snapshot(), force=True)
+                return str(exc) or exc.__class__.__name__, False
+            succeeded = result is not None and not result.terminated and _downloader_error(result) is None
+            tracker.end_run(success=succeeded)
+            writer.offer(tracker.snapshot(), force=True)
+            if self._cancel_seen:
+                break
+            if result.terminated and not result.timed_out:
+                # Stopped from outside without a cancel request, i.e. the worker is shutting down.
+                self._requeue(job.id, ctx)
+                return None, True
+            error = _downloader_error(result)
+            if error:
+                return error, False
+        return None, False
+
+    def _linked_volume(self, job: DownloadJob) -> Optional[tuple[int, str]]:
+        """Id and file path of a single-volume job's volume when it already has a file, else None."""
+        if job.scope != SCOPE_ONE or len(job.volume_labels or ()) != 1:
+            return None
+        with session_scope(self._session_factory) as session:
+            row = session.execute(
+                select(Volume.id, Volume.file_path).where(
+                    Volume.manga_id == job.manga_id,
+                    Volume.volume_label == job.volume_labels[0],
+                    Volume.file_state == FILE_DOWNLOADED,
+                    Volume.file_path.is_not(None),
+                )
+            ).first()
+        return None if row is None else (row.id, row.file_path)
+
+    async def _run_staged_download(
+        self,
+        job: DownloadJob,
+        manga: Manga,
+        settings: SettingsSnapshot,
+        ctx: Any,
+        groups: tuple[str, ...],
+        linked: tuple[int, str],
+    ) -> str:
+        """Re-download a volume outside its manga folder and replace the linked file only once it succeeded."""
+        volume_id, old_path = linked
+        try:
+            # Checked first, as an unset Library_Root would otherwise resolve to the current directory.
+            manga_folder(settings.library_root, manga, settings)
+            staging = safe_join(settings.library_root, STAGING_DIR, f"job-{job.id}")
+        except ValueError as exc:
+            return self._finish(job, STATE_FAILED, ctx, f"Could not prepare a download folder: {exc}")
+        try:
+            staged_settings = replace(settings, library_root=str(staging))
+            try:
+                shutil.rmtree(staging, ignore_errors=True)
+                folder = manga_folder(staging, manga, settings)
+                folder.mkdir(parents=True)
+            except (OSError, ValueError) as exc:
+                return self._finish(job, STATE_FAILED, ctx, f"Could not prepare a download folder: {exc}")
+            writer = _ProgressWriter(self, job.id, ctx)
+            error, requeued = await self._download_ranges(
+                job, manga, settings, ctx, groups, writer, downloader_settings=staged_settings
+            )
+            if requeued:
+                return STATE_QUEUED
+            if self._cancel_seen:
+                return self._finish(job, STATE_CANCELLED, ctx)
+            if error:
+                return self._finish(job, STATE_FAILED, ctx, error)
+            target = target_format(manga, settings)
+            with session_scope(self._session_factory) as session:
+                volumes = list(session.scalars(select(Volume).where(Volume.manga_id == manga.id)))
+            staged = find_volume_file(folder, volume_id, volumes, target)
+            if staged is None:
+                logger.warning(
+                    "Download job %s wrote no file for volume %s; the existing file stays linked",
+                    job.id,
+                    job.volume_labels[0],
+                )
+                return self._finish(job, STATE_COMPLETED, ctx)
+            if is_converted_format(target) and staged.suffix.lower() == ".epub":
+                self._set_state(job.id, STATE_CONVERTING, ctx)
+                writer.offer(converting_snapshot(1, 1), force=True)
+                errors: list[str] = []
+                converted = await self._convert_one(job, manga, settings, ctx, staged, target, errors, link=False)
+                if self._cancel_seen:
+                    return self._finish(job, STATE_CANCELLED, ctx)
+                if converted is None:
+                    return self._finish(job, STATE_FAILED, ctx, "\n".join(errors) or "The conversion failed.")
+                staged = converted
+            elif target in COVER_FORMATS and staged.suffix.lower() == "." + target:
+                await self._embed_cover(job, manga, settings, ctx, staged)
+            if self._cancel_seen or self._cancel_flag(job.id):
+                self._cancel_seen = True
+                return self._finish(job, STATE_CANCELLED, ctx)
+            try:
+                self._install_staged(manga, settings, volume_id, old_path, staged)
+            except OSError as exc:
+                return self._finish(job, STATE_FAILED, ctx, f"Could not move the new file into the Library: {exc}")
+            return self._finish(job, STATE_COMPLETED, ctx)
+        finally:
+            self._remove_staging(staging)
+
+    def _install_staged(
+        self, manga: Manga, settings: SettingsSnapshot, volume_id: int, old_path: str, staged: Path
+    ) -> None:
+        """Move a staged file into the manga folder, link it, then remove the file it replaced."""
+        root = Path(settings.library_root).resolve()
+        folder = manga_folder(settings.library_root, manga, settings)
+        folder.mkdir(parents=True, exist_ok=True)
+        dest = safe_join(folder, staged.name)
+        try:
+            os.replace(staged, dest)
+        except OSError as exc:
+            if exc.errno != errno.EXDEV:
+                raise
+            # Another filesystem: copy beside the target first, so the swap itself stays atomic.
+            part = dest.with_name(dest.name + ".part")
+            try:
+                shutil.copy2(staged, part)
+                os.replace(part, dest)
+            finally:
+                part.unlink(missing_ok=True)
+        relative = dest.relative_to(root).as_posix()
+        fmt = staged.suffix.lower().lstrip(".")
+        run_write(
+            lambda s: s.execute(
+                update(Volume)
+                .where(Volume.id == volume_id)
+                .values(file_path=relative, file_format=fmt, file_state=FILE_DOWNLOADED)
+                .execution_options(synchronize_session=False)
+            ),
+            self._session_factory,
+        )
+        if old_path == relative:
+            return
+        # The old file goes only after the new one is linked, e.g. an EPUB replaced by AZW3.
+        try:
+            safe_join(root, old_path).unlink(missing_ok=True)
+        except (OSError, ValueError) as exc:
+            logger.warning("Could not remove the replaced file %s: %s", old_path, exc)
+
+    @staticmethod
+    def _remove_staging(staging: Path) -> None:
+        shutil.rmtree(staging, ignore_errors=True)
+        try:
+            # Only succeeds once no other staged download is left.
+            staging.parent.rmdir()
+        except OSError:
+            pass
 
     async def _external_only_groups(
         self, manga: Manga, settings: SettingsSnapshot, ctx: Any
@@ -506,6 +678,8 @@ class DownloadManager:
         target: str,
         errors: list[str],
         label: Optional[str] = None,
+        *,
+        link: bool = True,
     ) -> Optional[Path]:
         try:
             converted = await self._watched(job.id, ctx, ctx.converter.convert(source, target))
@@ -515,7 +689,9 @@ class DownloadManager:
             return None
         if converted is None:
             return None
-        self._link_converted(manga.id, settings.library_root, source, Path(converted), target)
+        # A staged file is linked when it is moved into the Library, not here.
+        if link:
+            self._link_converted(manga.id, settings.library_root, source, Path(converted), target)
         if target in COVER_FORMATS:
             await self._embed_cover(job, manga, settings, ctx, Path(converted))
         return Path(converted)

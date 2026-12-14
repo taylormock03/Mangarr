@@ -15,6 +15,7 @@ from sqlalchemy import delete, select, update
 
 from app.constants import (
     ACTIVITY,
+    BACKUPS,
     CHECK_NOW_LIBRARY,
     CHECK_NOW_MANGA,
     DOWNLOAD_CANCEL,
@@ -61,6 +62,7 @@ PAGES = (
     PROFILE,
     HEALTH,
     IMPORT,
+    BACKUPS,
 )
 actions = st.lists(
     st.one_of(

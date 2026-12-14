@@ -1,0 +1,17 @@
+{#
+  Context: `message`, `level` ("success" or "error"), optional `sign_in_url`; for the htmx response also
+  `backups` and `urls`, so the list picks up the files the restore added.
+#}
+{%- set level = level if level is defined and level == "success" else "error" -%}
+<div class="rounded-md border px-4 py-3 text-sm {{ 'border-emerald-700 bg-emerald-950 text-emerald-100' if level == 'success' else 'border-red-700 bg-red-950 text-red-100' }}"
+     role="{{ 'status' if level == 'success' else 'alert' }}">
+  <p>{{ message }}</p>
+  {%- if sign_in_url is defined and sign_in_url %}
+  <p class="mt-2"><a href="{{ sign_in_url }}" class="font-medium underline hover:text-white">Sign in</a></p>
+  {%- endif %}
+</div>
+{%- if backups is defined and urls is defined and not (restore_message is defined and restore_message) %}
+{%- with oob = true, notice = none %}
+{% include "backups/_list.html" %}
+{%- endwith %}
+{%- endif %}

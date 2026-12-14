@@ -8,7 +8,7 @@ from typing import Optional
 
 from config.paths import DataDirectoryError, database_path, ensure_data_dir
 from config.settings import Settings, load_settings
-from services import file_registration
+from services import db_backup, file_registration
 from services.converter import CalibreConverter
 from services.database_utils import init_db
 from services.download_manager import DownloadManager
@@ -62,6 +62,8 @@ def run(config: Optional[Settings] = None) -> int:
     config = config or load_settings()
     try:
         data_dir = ensure_data_dir(config.data_dir)
+        # A worker the Supervisor restarts during a restore must not open the half-restored database.
+        db_backup.wait_while_restoring(data_dir)
         session_factory = init_db(database_path(data_dir))
         assert_schema_current(session_factory.kw["bind"])
         ensure_library_root(session_factory, data_dir)

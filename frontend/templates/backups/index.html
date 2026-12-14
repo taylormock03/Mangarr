@@ -1,0 +1,56 @@
+{#
+  Context: `backups` (db_backup.BackupFile list), `urls` (route paths, `{name}` filled per backup),
+  optional `csrf_token`; after a restore sent without htmx, `restore_message`, `restore_level` and
+  optional `sign_in_url`.
+  Globals: `constants` is the app.constants module.
+#}
+{% extends "base.html" %}
+{% block title %}Backups · Mangarr{% endblock %}
+{% block content %}
+<section aria-labelledby="backups-heading">
+  <h1 id="backups-heading" class="text-2xl font-bold tracking-tight text-white">Backups</h1>
+  <p class="mt-2 text-sm text-slate-300">Copies of the Mangarr database, kept in the backups folder of the data directory.</p>
+  {#- The plain form action keeps the button usable without JavaScript. #}
+  <form method="post" action="{{ urls.backups }}" hx-post="{{ urls.backups }}" hx-target="#backup-list"
+        hx-swap="outerHTML" hx-disabled-elt="find button" class="mt-4">
+    {% include "library_manage/_csrf.html" %}
+    <button type="submit"
+            class="rounded-md bg-brand-600 px-4 py-2 text-sm font-medium text-white hover:bg-brand-500">
+      Back up now
+    </button>
+  </form>
+  {% include "backups/_list.html" %}
+</section>
+<section aria-labelledby="restore-heading" class="mt-8">
+  <h2 id="restore-heading" class="text-lg font-semibold text-white">Restore</h2>
+  <p class="mt-2 text-sm text-slate-300">
+    Upload a backup to replace the current database. Mangarr keeps a backup of the current database first,
+    pauses the background worker while it restores, and then everyone, including you, signs in again.
+  </p>
+  <form method="post" action="{{ urls.restore }}" enctype="multipart/form-data"
+        hx-post="{{ urls.restore }}" hx-encoding="multipart/form-data" hx-target="#restore-result"
+        hx-swap="innerHTML" hx-disabled-elt="find button"
+        hx-confirm="Replace the current database with this backup? Everyone, including you, must sign in again."
+        class="mt-4 flex max-w-md flex-col gap-3 rounded-md border border-slate-800 bg-slate-900 p-3">
+    {% include "library_manage/_csrf.html" %}
+    <div class="flex flex-col gap-1">
+      <label for="restore-backup" class="text-sm font-medium text-slate-300">Backup file (up to 1 GB)</label>
+      <input id="restore-backup" type="file" name="backup" accept=".db,.sqlite,.sqlite3" required
+             class="text-sm text-slate-300">
+    </div>
+    <div>
+      <button type="submit"
+              class="rounded-md border border-red-700 px-3 py-1 text-sm font-medium text-red-100 hover:bg-red-950">
+        Restore
+      </button>
+    </div>
+  </form>
+  <div id="restore-result" class="mt-4" aria-live="polite">
+    {%- if restore_message is defined and restore_message %}
+    {%- with message = restore_message, level = restore_level %}
+    {% include "backups/_restore_result.html" %}
+    {%- endwith %}
+    {%- endif %}
+  </div>
+</section>
+{% endblock %}

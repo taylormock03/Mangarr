@@ -1,0 +1,33 @@
+{#
+  Context: `backups` (db_backup.BackupFile list, newest first), `urls`, optional `oob`, optional `notice`
+  and `notice_level`, which the Back up now response sends as an out-of-band notification.
+#}
+<div id="backup-list"{% if oob is defined and oob %} hx-swap-oob="true"{% endif %}>
+  {%- if backups %}
+  <ul class="mt-4 flex flex-col divide-y divide-slate-800 rounded-md border border-slate-800 bg-slate-900" role="list">
+    {%- for backup in backups %}
+    <li class="flex flex-wrap items-center justify-between gap-3 p-3">
+      <div class="min-w-0">
+        <p class="break-words text-sm font-medium text-white">{{ backup.name }}</p>
+        <p class="text-sm text-slate-300">
+          {{ backup.kind }} · {{ backup.size_label }} ·
+          <time datetime="{{ backup.modified.strftime('%Y-%m-%dT%H:%M:%SZ') }}">{{ backup.modified.strftime('%Y-%m-%d %H:%M:%S') }} UTC</time>
+        </p>
+      </div>
+      {#- A plain link: the browser saves the response as a file, which an HTMX swap cannot do. #}
+      <a href="{{ urls.file.format(name=backup.name) }}" download
+         class="inline-block rounded-md border border-slate-700 bg-slate-900 px-3 py-1 text-sm font-medium text-slate-100 hover:bg-slate-800 hover:text-white">
+        Save to device
+      </a>
+    </li>
+    {%- endfor %}
+  </ul>
+  {%- else %}
+  <p class="mt-4 text-sm text-slate-300">No backups yet.</p>
+  {%- endif %}
+</div>
+{%- if notice is defined and notice %}
+{%- with message = notice, level = notice_level if notice_level is defined else "info", oob = true %}
+{% include "partials/notification.html" %}
+{%- endwith %}
+{%- endif %}

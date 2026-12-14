@@ -12,6 +12,7 @@ Mangarr is a self-hosted manga library manager for MangaDex. You search MangaDex
 - Resync from MangaDex on a series' page fetches its titles, description, authors, tags, status and chapters again, refreshes the volume list and downloads the main cover again. If the cover download fails, the old cover is kept and the notification says so. New volumes are queued when automatic download is on. If a new MangaDex title changes the series' name, its folder and files are renamed as after a custom-title change; a custom title still decides the name. Any signed-in user can resync, also for series that are not monitored.
 - Stop monitoring and Start monitoring on a series' page choose whether the scheduled update check looks at that series. Files, volumes and chapters are kept, the status line shows "Not monitored", and Check now and Resync still work. Any signed-in user can use it.
 - Manual import for Administrators: upload files or a folder from the browser, or place them in the import folder on the server. Mangarr guesses the series from the name, you confirm it or search again, and you say which volume or volumes the file holds. See [Manual import](#manual-import).
+- Database backups for Administrators: back up now, save any backup to your device, and restore an uploaded backup without restarting Mangarr. See [Backups and restore](#backups-and-restore).
 - Multiple user accounts with Administrator and Standard roles. Accounts lock out after repeated failed sign-ins, and every form is protected against cross-site request forgery.
 
 ## How it runs
@@ -71,6 +72,20 @@ Imported files keep their format and go into the series' folder:
 - any other list: `<Title> Vol. 1, 3.<ext>`
 
 A file that holds several volumes keeps its name when the series is renamed, and Convert all leaves it as it is. Deleting it marks every volume it held as missing, and the delete dialog names those volumes.
+
+## Backups and restore
+
+Administrators manage database backups from the Backups page in the navigation. It lists every backup in `backups/` in the data folder, newest first, with its kind, size and time. The kinds are Manual backup, Uploaded, Before a restore and Before a migration (the copies the migrate step makes).
+
+- **Back up now** copies the live database with SQLite's backup API, so changes still in the write-ahead log are included. The copy is named `mangarr-backup-<UTC time>.db`.
+- **Save to device** downloads a backup file, so you can keep a copy outside the server.
+- **Restore** takes an uploaded backup file of up to 1 GB. Mangarr first checks that it is an undamaged Mangarr database from this version or an older one, with the same SQLite page size. Then it:
+  1. pauses the background worker. The worker stops at its next poll and the supervisor starts it again, but the new worker waits until the restore is done. A running download goes back to the queue.
+  2. backs up the current database as `mangarr-pre-restore-<UTC time>.db`.
+  3. writes the backup into the live database through SQLite rather than copying the file, so the write-ahead log cannot bring old data back, and migrates it if it comes from an older Mangarr. If that fails, the previous database is put back.
+  4. signs everyone out. Everyone, including the Administrator who restored, signs in again with the accounts in the restored database.
+
+The page does not reload during a restore. The uploaded file stays in the list as `mangarr-uploaded-<UTC time>.db`. If the worker does not pause within 30 seconds, nothing is restored and you can try again. Only one restore runs at a time. A worker started by hand with `python main.py worker` instead of by the supervisor has to be started again after a restore.
 
 ## Running with Docker
 

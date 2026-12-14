@@ -118,6 +118,8 @@ class WorkerRunner:
         if self._stop_requested:
             self._stop.set()
         self._install_signal_handlers()
+        # Lets a poll hook stop the worker the same way a signal does, such as for a database restore.
+        registry.set_stop_requester(self.request_stop)
         try:
             try:
                 await self._startup()
@@ -128,6 +130,7 @@ class WorkerRunner:
             await self._poll_until_stopped()
             return EXIT_OK
         finally:
+            registry.set_stop_requester(None)
             await self._shutdown()
             self._remove_signal_handlers()
 

@@ -42,6 +42,8 @@ SETTINGS = "/settings"
 
 IMPORT = "/import"
 
+BACKUPS = "/backups"
+
 USERS = "/users"
 
 PROFILE = "/profile"

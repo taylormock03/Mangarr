@@ -13,6 +13,7 @@ _poll_hooks: List[Callable[..., Any]] = []
 _startup_recovery: List[Callable[..., Any]] = []
 _shutdown_hooks: List[Callable[..., Any]] = []
 _settings_listeners: List[Callable[..., Any]] = []
+_stop_requester: Optional[Callable[[], Any]] = None
 
 
 def register_request_handler(kind: str, fn: Callable[..., Any]) -> None:
@@ -64,6 +65,21 @@ def notify_settings_changed(old: Any, new: Any) -> None:
         fn(old, new)
 
 
+def set_stop_requester(fn: Optional[Callable[[], Any]]) -> None:
+    """Set how a hook asks the running worker to stop; None while no worker is running."""
+    global _stop_requester
+    _stop_requester = fn
+
+
+def request_worker_stop() -> bool:
+    """Ask the running worker to stop; return False when no worker is running in this process."""
+    requester = _stop_requester
+    if requester is None:
+        return False
+    requester()
+    return True
+
+
 def get_request_handler(kind: str) -> Optional[Callable[..., Any]]:
     return _request_handlers.get(kind)
 
@@ -90,9 +106,10 @@ def shutdown_hooks() -> List[Callable[..., Any]]:
 
 def clear() -> None:
     """Drop every registration; registrations are process-global, so tests need a reset."""
-    global _job_handler
+    global _job_handler, _stop_requester
     _request_handlers.clear()
     _job_handler = None
+    _stop_requester = None
     _before_next_job.clear()
     _poll_hooks.clear()
     _startup_recovery.clear()

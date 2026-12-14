@@ -87,22 +87,23 @@ def _copy_online(source: Path, target: Path) -> None:
         src.close()
 
 
-def _backup_target(data_dir: Path, now: datetime) -> Path:
+def backup_target(data_dir: Path, now: datetime, prefix: str = BACKUP_PREFIX) -> Path:
+    """Return a free timestamped file name in the backup folder, creating the folder if needed."""
     folder = backup_dir(data_dir)
     folder.mkdir(parents=True, exist_ok=True)
     stamp = now.astimezone(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
-    target = folder / f"{BACKUP_PREFIX}{stamp}.db"
+    target = folder / f"{prefix}{stamp}.db"
     counter = 1
     # Never overwrite an earlier backup taken within the same second.
     while target.exists():
-        target = folder / f"{BACKUP_PREFIX}{stamp}-{counter}.db"
+        target = folder / f"{prefix}{stamp}-{counter}.db"
         counter += 1
     return target
 
 
-def backup_database(db_path: Path, data_dir: Path, now: datetime) -> Path:
+def backup_database(db_path: Path, data_dir: Path, now: datetime, prefix: str = BACKUP_PREFIX) -> Path:
     """Copy the database to a timestamped file in the Data_Directory and return its path."""
-    target = _backup_target(data_dir, now)
+    target = backup_target(data_dir, now, prefix)
     try:
         _copy_online(db_path, target)
     except BaseException:

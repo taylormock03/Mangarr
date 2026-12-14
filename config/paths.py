@@ -19,6 +19,9 @@ TEMP_DIR = "tmp"
 IMPORT_DIR = "import"
 IMPORT_UPLOAD_DIR = "import-uploads"
 
+RESTORE_PAUSE_FILE = "restore.pause"
+RESTORE_LOCK_FILE = "restore.lock"
+
 
 class DataDirectoryError(RuntimeError):
     """The Data_Directory cannot be created or written."""
@@ -96,3 +99,11 @@ def import_dir(data_dir: PathLike) -> Path:
 
 def import_upload_dir(data_dir: PathLike) -> Path:
     return _data_path(data_dir, IMPORT_UPLOAD_DIR)
+
+
+def restore_pause_path(data_dir: PathLike) -> Path:
+    return _data_path(data_dir, RESTORE_PAUSE_FILE)
+
+
+def restore_lock_path(data_dir: PathLike) -> Path:
+    return _data_path(data_dir, RESTORE_LOCK_FILE)

@@ -9,9 +9,11 @@ from typing import Any, Optional
 
 from sqlalchemy.orm import Session, sessionmaker
 
+from config.paths import UnsafePathError, safe_join
 from models.models import Chapter, Manga, Volume, utc_now
+from services import library_manage
 from services.database_utils import read_settings_snapshot, run_write, session_scope
-from services.errors import MangaDexError
+from services.errors import MangaDexError, NotFoundError
 from services.interfaces import (
     ChapterMeta,
     DownloadQueueProtocol,
@@ -21,6 +23,7 @@ from services.interfaces import (
 )
 from services.library_common import (
     UNKNOWN_VOLUME_LABEL,
+    display_title,
     external_chapters_url,
     group_chapters,
     manga_folder,
@@ -42,6 +45,9 @@ class MangaCheckResult:
     new_unknown_chapters: bool = False
     # True when the manga was deleted between loading and writing the results.
     missing: bool = False
+    titles_changed: bool = False
+    # Only a resync sets it: the old cover stays when the new one could not be downloaded.
+    cover_failed: bool = False
 
 
 @dataclass
@@ -68,6 +74,24 @@ def _relative_cover_path(cover: Path, library_root: str) -> str:
         return cover.relative_to(Path(library_root).resolve()).as_posix()
     except ValueError:
         return str(cover)
+
+
+def _remove_replaced_cover(old: Optional[str], new: Optional[str], library_root: str) -> None:
+    """Delete the previous cover file when a resync saved the new one under another extension."""
+    if not old or not new or old == new:
+        return
+    try:
+        new_path = safe_join(library_root, new)
+        old_path = safe_join(library_root, old)
+    except (UnsafePathError, OSError, ValueError):
+        return
+    # Only the old cover beside the new one: anything else in the Library may not be Mangarr's.
+    if old_path == new_path or old_path.parent != new_path.parent or old_path.stem != "cover":
+        return
+    try:
+        old_path.unlink(missing_ok=True)
+    except OSError as exc:
+        logger.warning("Could not delete the replaced cover %r: %s", str(old_path), exc)
 
 
 class UpdateChecker:
@@ -130,10 +154,38 @@ class UpdateChecker:
         )
         return summary
 
+    async def resync(self, manga_id: int) -> MangaCheckResult:
+        """Refresh one manga like an update check, plus its titles and its main cover.
+
+        Raises NotFoundError when the manga is not (or no longer) in the Library.
+        """
+        settings = self._settings()
+        found = self._load_manga(manga_id)
+        if not found:
+            raise NotFoundError(f"manga {manga_id} is not in the Library")
+        manga = found[0]
+        result = await self.check_manga(manga, settings, resync=True)
+        current = self._load_manga(manga_id)
+        if result.missing or not current:
+            raise NotFoundError(f"manga {manga_id} was deleted during its resync")
+        if result.cover_saved:
+            _remove_replaced_cover(manga.cover_path, current[0].cover_path, settings.library_root)
+        if display_title(current[0], settings) != display_title(manga, settings):
+            # Same as a Custom_Title change: the folder follows the Display_Title, or waits for a running job.
+            try:
+                library_manage.apply_rename(manga_id, session_factory=self.session_factory)
+            except Exception:
+                # The refreshed data is already stored; a later rename or resync can still move the files.
+                logger.exception("Rename of manga %s after its resync failed", manga.mangadex_id)
+        return result
+
     async def check_manga(
-        self, manga: Manga, settings: Optional[SettingsSnapshot] = None
+        self, manga: Manga, settings: Optional[SettingsSnapshot] = None, *, resync: bool = False
     ) -> MangaCheckResult:
-        """Refresh one manga from MangaDex and record its new chapters and volumes."""
+        """Refresh one manga from MangaDex and record its new chapters and volumes.
+
+        ``resync`` also refreshes the titles and always downloads the main cover.
+        """
         if settings is None:
             settings = self._settings()
         # All MangaDex calls and the cover file write happen before the write transaction opens.
@@ -141,13 +193,15 @@ class UpdateChecker:
         chapters = await self.client.get_chapters(manga.mangadex_id, settings.preferred_language)
         external = await self._external_chapters(manga, settings)
         cover: Optional[str] = None
-        if manga.cover_retry_pending:
+        if resync or manga.cover_retry_pending:
             cover = await self._retry_cover(manga, meta, settings)
 
         result = run_write(
-            lambda session: self._apply(session, manga, meta, chapters, cover, external),
+            lambda session: self._apply(session, manga, meta, chapters, cover, external, resync),
             self.session_factory,
         )
+        if resync and cover is None:
+            result.cover_failed = True
         if result.missing or not settings.auto_download or self.download_queue is None:
             return result
 
@@ -191,6 +245,7 @@ class UpdateChecker:
         fetched: list[ChapterMeta],
         cover: Optional[str],
         external: Optional[list[ChapterMeta]] = None,
+        resync: bool = False,
     ) -> MangaCheckResult:
         result = MangaCheckResult(manga_id=manga.id, mangadex_id=manga.mangadex_id)
         record = session.get(Manga, manga.id)
@@ -199,6 +254,8 @@ class UpdateChecker:
             return result
 
         result.metadata_changed = self._refresh_metadata(record, meta)
+        if resync:
+            result.titles_changed = self._refresh_titles(record, meta)
         if cover is not None:
             record.cover_path = cover
             record.cover_retry_pending = False
@@ -299,4 +356,17 @@ class UpdateChecker:
             if getattr(record, name) != value:
                 setattr(record, name, value)
                 changed = True
+        return changed
+
+    @staticmethod
+    def _refresh_titles(record: Manga, meta: MangaMeta) -> bool:
+        # Only a resync does this, because it renames the folder when the Display_Title changes.
+        changed = False
+        # An empty answer keeps the stored titles, which the Display_Title and folder name come from.
+        if meta.titles and record.titles != dict(meta.titles):
+            record.titles = dict(meta.titles)
+            changed = True
+        if meta.original_language and record.original_language != meta.original_language:
+            record.original_language = meta.original_language
+            changed = True
         return changed

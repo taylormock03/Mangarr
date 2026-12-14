@@ -1,0 +1,23 @@
+{#
+  Progress of a resync on the manga page. It replaces itself every few seconds while the request is
+  pending or running; the finished response carries the result as a notification and no poll.
+  Context: `request_state`, `polling`, `status_url`, `poll_seconds`, `worker_online`,
+  optional `notice` and `notice_level`.
+#}
+<div id="manga-resync-panel" data-resync-state="{{ request_state }}"
+     {%- if polling %} class="mt-4 text-sm text-slate-300" hx-get="{{ status_url }}" hx-trigger="every {{ poll_seconds }}s" hx-swap="outerHTML"{% endif %}>
+  {%- if polling %}
+  {%- if not worker_online %}
+  <p>The resync starts when the background worker is back online.</p>
+  {%- elif request_state == "running" %}
+  <p>Resyncing from MangaDex. The page refreshes when it finishes.</p>
+  {%- else %}
+  <p>The resync is waiting for the background worker.</p>
+  {%- endif %}
+  {%- endif %}
+</div>
+{%- if notice is defined and notice %}
+{%- with message = notice, level = notice_level if notice_level is defined else "info", oob = true %}
+{% include "partials/notification.html" %}
+{%- endwith %}
+{%- endif %}

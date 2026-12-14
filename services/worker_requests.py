@@ -18,9 +18,20 @@ KIND_BULK_ADD = "bulk_add"
 KIND_CHECK_NOW = "check_now"
 KIND_RENAME = "rename"
 KIND_DEVICE_COPY = "device_copy"
-KINDS = frozenset({KIND_BULK_ADD, KIND_CHECK_NOW, KIND_RENAME, KIND_DEVICE_COPY})
+KIND_RESYNC = "resync"
+KINDS = frozenset({
+    KIND_BULK_ADD,
+    KIND_CHECK_NOW,
+    KIND_RENAME,
+    KIND_DEVICE_COPY,
+    KIND_RESYNC,
+})
 # Kinds where a second request for the same scope joins the active one instead of repeating the work.
-REUSED_KINDS = frozenset({KIND_CHECK_NOW, KIND_DEVICE_COPY})
+REUSED_KINDS = frozenset({
+    KIND_CHECK_NOW,
+    KIND_DEVICE_COPY,
+    KIND_RESYNC,
+})
 
 STATE_PENDING = "pending"
 STATE_RUNNING = "running"
@@ -86,7 +97,7 @@ def create(
     *,
     session_factory: Optional[sessionmaker] = None,
 ) -> WorkerRequest:
-    """Create a pending request; a check-now or device-copy request reuses the active one for the same scope."""
+    """Create a pending request; a kind in REUSED_KINDS reuses the active one for the same scope."""
     return run_write(lambda s: _create_in(s, kind, scope, payload, user_id), session_factory)
 
 

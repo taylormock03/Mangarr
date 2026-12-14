@@ -261,6 +261,8 @@ def library_cover(
 ) -> Response:
     cover_path = db.execute(select(Manga.cover_path).where(Manga.id == manga_id)).scalar_one_or_none()
     path = _cover_file(cover_path, settings.library_root)
+    # Revalidated on every load, so a tile shows a cover that a resync replaced or newly saved.
+    headers = {"Cache-Control": "no-cache"}
     if path is None:
-        return FileResponse(PLACEHOLDER_COVER, media_type="image/svg+xml")
-    return FileResponse(path, media_type=_COVER_MEDIA_TYPES[path.suffix.lower()])
+        return FileResponse(PLACEHOLDER_COVER, media_type="image/svg+xml", headers=headers)
+    return FileResponse(path, media_type=_COVER_MEDIA_TYPES[path.suffix.lower()], headers=headers)

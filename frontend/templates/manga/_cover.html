@@ -1,0 +1,6 @@
+{#
+  Main cover of a manga, refreshed after a resync replaces it.
+  Context: `cover_url` (versioned by the cover file, so a replaced cover loads), `title`, optional `oob`.
+#}
+<img id="manga-cover" src="{{ cover_url }}" alt="Cover of {{ title }}" decoding="async"
+     class="cover cover-side shrink-0 self-start rounded-md"{% if oob is defined and oob %} hx-swap-oob="true"{% endif %}>

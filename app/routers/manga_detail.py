@@ -15,6 +15,7 @@ from sqlalchemy.orm import Session
 from app import constants, error_response, render
 from app.dependencies import current_user, get_db, get_services, get_settings, is_htmx
 from app.routers.library_dashboard import LIBRARY_COVER
+from app.routers.manga_resync import MANGA_RESYNC
 from app.validators import CUSTOM_TITLE_MAX, is_uuid
 from config.paths import UnsafePathError, safe_join
 from models.models import Chapter, DownloadJob, Manga, User, UserMangaHistory, Volume, utc_now
@@ -175,6 +176,18 @@ def _library_file(library_root: str, file_path: Optional[str]) -> Optional[FileP
     return path if path.is_file() else None
 
 
+def _cover_url(manga: Manga, settings: SettingsSnapshot) -> str:
+    url = LIBRARY_COVER.format(manga_id=manga.id)
+    # The file's change time in the address makes the browser load a cover that a resync replaced.
+    path = _library_file(settings.library_root, manga.cover_path)
+    if path is None:
+        return url
+    try:
+        return f"{url}?v={path.stat().st_mtime_ns}"
+    except OSError:
+        return url
+
+
 def _preferred_format(db: Session, user: Optional[User]) -> Optional[str]:
     # The user on request.state may be stale after a profile change in another tab, so read the stored row.
     account = db.get(User, user.id) if user is not None else None
@@ -216,7 +229,8 @@ def _page_context(
         "artists": _names(manga.artists),
         "tags": _names(manga.tags),
         "mangadex_url": _mangadex_url(manga),
-        "cover_url": LIBRARY_COVER.format(manga_id=manga.id),
+        "cover_url": _cover_url(manga, settings),
+        "resync_url": MANGA_RESYNC.format(manga_id=manga.id),
         "volumes": volumes,
         "volume_total": len(volumes),
         "chapter_total": chapter_total or 0,

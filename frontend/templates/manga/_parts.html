@@ -6,6 +6,7 @@
 {%- set oob = true -%}
 {%- set enqueue_url = constants.DOWNLOAD_ENQUEUE.format(manga_id=manga.id) -%}
 {%- if not volumes_only %}
+{% include "manga/_cover.html" %}
 {% include "manga/_overview.html" %}
 {% include "manga/_manage_forms.html" %}
 {%- endif %}

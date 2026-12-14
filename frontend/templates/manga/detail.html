@@ -6,6 +6,7 @@
   `default_format`, `target_format`, `custom_title_max`, `parts_url`, `manga_changed_event`,
   `jobs_changed_event`, `polling`, `download_progress` (bar of the running download, or None),
   `refresh_seconds`, `csrf_token`.
+  `resync_url` is the address of the Resync from MangaDex button.
   Globals: `constants` is the app.constants module.
 #}
 {% extends "base.html" %}
@@ -14,8 +15,7 @@
 {%- set enqueue_url = constants.DOWNLOAD_ENQUEUE.format(manga_id=manga.id) -%}
 <article aria-labelledby="manga-heading">
   <div class="flex flex-col gap-6 sm:flex-row">
-    <img src="{{ cover_url }}" alt="Cover of {{ title }}" decoding="async"
-         class="cover cover-side shrink-0 self-start rounded-md">
+    {% include "manga/_cover.html" %}
     {% include "manga/_overview.html" %}
   </div>
 
@@ -35,6 +35,14 @@
       </form>
       {% endfor %}
       {% with manga_id = manga.id %}{% include "checks/check_now_button.html" %}{% endwith %}
+      <form method="post" action="{{ resync_url }}" hx-post="{{ resync_url }}" hx-target="#manga-resync-status"
+            hx-swap="innerHTML" hx-disabled-elt="find button" class="inline-block">
+        {% include "library_manage/_csrf.html" %}
+        <button type="submit"
+                class="rounded-md border border-slate-700 bg-slate-900 px-3 py-2 text-sm font-medium text-slate-100 hover:bg-slate-800 hover:text-white">
+          Resync from MangaDex
+        </button>
+      </form>
       {%- set delete_url = constants.MANAGE_DELETE_MANGA.format(manga_id=manga.id) %}
       {#- Posted without the confirmation field, so the response is the confirmation dialog. #}
       <form method="post" action="{{ delete_url }}" hx-post="{{ delete_url }}" hx-target="#manga-manage-panel"
@@ -50,6 +58,8 @@
     {% include "manga/_manage_forms.html" %}
     {#- Management responses (confirmation dialogs, saved forms) are shown here. #}
     <div id="manga-manage-panel" class="mt-4" aria-live="polite"></div>
+    {#- The Resync button's progress, which polls until the worker finishes. #}
+    <div id="manga-resync-status" aria-live="polite"></div>
   </section>
 
   <section aria-labelledby="volumes-heading" class="mt-6">

@@ -16,6 +16,8 @@ WORKER_LOCK_FILE = "worker.lock"
 SECRET_KEY_FILE = "secret.key"
 TEMP_DIR = "tmp"
 
+LOG_DIR = "logs"
+
 IMPORT_DIR = "import"
 IMPORT_UPLOAD_DIR = "import-uploads"
 
@@ -91,6 +93,10 @@ def secret_key_path(data_dir: PathLike) -> Path:
 
 def temp_dir(data_dir: PathLike) -> Path:
     return _data_path(data_dir, TEMP_DIR)
+
+
+def log_dir(data_dir: PathLike) -> Path:
+    return _data_path(data_dir, LOG_DIR)
 
 
 def import_dir(data_dir: PathLike) -> Path:

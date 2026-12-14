@@ -4,6 +4,7 @@ from pathlib import Path
 
 import pytest
 
+from config.log_settings import LOG_LEVELS
 from services import settings_service
 from services.database_utils import get_or_create_app_settings, read_settings_snapshot, session_scope
 from services.settings_service import (
@@ -11,6 +12,7 @@ from services.settings_service import (
     FIELDS,
     IMAGE_QUALITIES,
     LANGUAGES,
+    LOG_FIELDS,
     TITLE_PREFERENCES,
     SettingsValidationError,
     default_library_root,
@@ -67,6 +69,12 @@ def test_a_new_settings_row_has_the_documented_defaults(db_session_factory):
     assert stored.preferred_language == "en"
     assert stored.image_quality == "original"
     assert stored.revision == 0
+
+
+def test_a_new_settings_row_has_the_default_log_settings(db_session_factory):
+    stored = _stored(db_session_factory)
+
+    assert (stored.log_level, stored.log_max_size_mb, stored.log_file_count) == ("info", 4, 5)
 
 
 # Default_Format
@@ -238,6 +246,67 @@ def test_an_unknown_image_quality_is_rejected(form, value):
     assert set(_errors({**form, "image_quality": value})) == {"image_quality"}
 
 
+# Log files
+
+
+def test_the_offered_log_levels_are_errors_warnings_info_and_verbose():
+    assert LOG_LEVELS == ("error", "warning", "info", "verbose")
+
+
+@pytest.mark.parametrize("value", LOG_LEVELS)
+def test_every_log_level_is_accepted(form, value):
+    assert _cleaned(form, "log_level", value) == value
+
+
+def test_the_log_level_ignores_case_and_surrounding_spaces(form):
+    assert _cleaned(form, "log_level", " Verbose ") == "verbose"
+
+
+@pytest.mark.parametrize("value", ["debug", "critical", "", 1])
+def test_an_unknown_log_level_is_rejected(form, value):
+    errors = _errors({**form, "log_level": value})
+
+    assert errors == {"log_level": "Choose a valid log level."}
+
+
+@pytest.mark.parametrize(("value", "expected"), [(1, 1), (1024, 1024), ("4", 4), (" 16 ", 16)])
+def test_a_log_file_size_from_1_to_1024_mb_is_accepted(form, value, expected):
+    assert _cleaned(form, "log_max_size_mb", value) == expected
+
+
+@pytest.mark.parametrize("value", [0, 1025, "0", "1025", "4.5", 4.5, "-1", "four", "", True])
+def test_a_log_file_size_outside_1_to_1024_mb_or_not_whole_is_rejected(form, value):
+    errors = _errors({**form, "log_max_size_mb": value})
+
+    assert errors == {"log_max_size_mb": "Log file size must be a whole number of MB from 1 to 1024."}
+
+
+@pytest.mark.parametrize(("value", "expected"), [(1, 1), (50, 50), ("5", 5), (" 10 ", 10)])
+def test_a_number_of_log_files_from_1_to_50_is_accepted(form, value, expected):
+    assert _cleaned(form, "log_file_count", value) == expected
+
+
+@pytest.mark.parametrize("value", [0, 51, "0", "51", "4.5", "-1", "five", "", True])
+def test_a_number_of_log_files_outside_1_to_50_or_not_whole_is_rejected(form, value):
+    errors = _errors({**form, "log_file_count": value})
+
+    assert errors == {"log_file_count": "Number of log files must be a whole number from 1 to 50."}
+
+
+def test_absent_log_fields_are_left_out_of_the_cleaned_settings(form):
+    assert set(validate_settings(form)) == set(FIELDS)
+
+
+def test_present_log_fields_are_part_of_the_cleaned_settings(form):
+    cleaned = validate_settings({**form, "log_level": "warning", "log_max_size_mb": "8", "log_file_count": "3"})
+
+    assert {name: cleaned[name] for name in LOG_FIELDS} == {
+        "log_level": "warning",
+        "log_max_size_mb": 8,
+        "log_file_count": 3,
+    }
+
+
 # Validation as a whole
 
 
@@ -327,6 +396,45 @@ def test_a_failure_while_writing_rolls_back_every_field_and_the_revision(
         with pytest.raises(RuntimeError, match="write failed"):
             save_settings(form, db_session_factory)
 
+    assert _stored(db_session_factory) == before
+
+
+def test_a_save_without_log_fields_keeps_the_stored_log_settings_and_adds_one_to_the_revision(
+    db_session_factory, form
+):
+    save_settings({**form, "log_level": "error", "log_max_size_mb": "2", "log_file_count": "9"}, db_session_factory)
+    before = _stored(db_session_factory)
+
+    save_settings({**form, "check_interval": "24"}, db_session_factory)
+
+    stored = _stored(db_session_factory)
+    assert (stored.log_level, stored.log_max_size_mb, stored.log_file_count) == ("error", 2, 9)
+    assert stored.check_interval == 24
+    assert stored.revision == before.revision + 1
+
+
+def test_a_save_with_log_fields_stores_them_and_adds_one_to_the_revision(db_session_factory, form):
+    before = _stored(db_session_factory)
+
+    returned = save_settings(
+        {**form, "log_level": "verbose", "log_max_size_mb": "64", "log_file_count": "12"}, db_session_factory
+    )
+
+    stored = _stored(db_session_factory)
+    assert returned == stored
+    assert (stored.log_level, stored.log_max_size_mb, stored.log_file_count) == ("verbose", 64, 12)
+    assert stored.revision == before.revision + 1
+
+
+def test_an_invalid_log_field_leaves_every_stored_value_and_the_revision_unchanged(db_session_factory, form):
+    save_settings(form, db_session_factory)
+    before = _stored(db_session_factory)
+
+    with pytest.raises(SettingsValidationError) as raised:
+        save_settings({**form, "check_interval": "48", "log_level": "verbose", "log_file_count": "51"},
+                      db_session_factory)
+
+    assert set(raised.value.errors) == {"log_file_count"}
     assert _stored(db_session_factory) == before
 
 

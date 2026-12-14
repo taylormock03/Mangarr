@@ -293,3 +293,70 @@ def test_next_request_sees_values_saved_outside_this_app(admin, db_session_facto
     shown = shown_values(admin.get(constants.SETTINGS).text)
     assert shown["default_format"] == "azw3"
     assert shown["check_interval"] == "48"
+
+
+# Log files
+
+
+def log_values(page):
+    return {
+        "log_level": selected(page, "log_level"),
+        "log_max_size_mb": input_value(page, "log_max_size_mb"),
+        "log_file_count": input_value(page, "log_file_count"),
+    }
+
+
+def test_administrator_sees_the_stored_log_settings(admin, db_session_factory, form):
+    save_settings({**form, "log_level": "warning", "log_max_size_mb": "16", "log_file_count": "7"}, db_session_factory)
+
+    response = admin.get(constants.SETTINGS)
+
+    assert response.status_code == 200
+    assert log_values(response.text) == {"log_level": "warning", "log_max_size_mb": "16", "log_file_count": "7"}
+
+
+def test_a_new_settings_row_shows_the_default_log_settings(admin):
+    assert log_values(admin.get(constants.SETTINGS).text) == {
+        "log_level": "info",
+        "log_max_size_mb": "4",
+        "log_file_count": "5",
+    }
+
+
+@pytest.mark.parametrize("headers", [{}, HTMX], ids=["full-page", "htmx"])
+def test_a_valid_save_stores_the_log_settings(admin, db_session_factory, form, headers):
+    before = stored(db_session_factory)
+    submitted = {**form, "log_level": "verbose", "log_max_size_mb": "32", "log_file_count": "10"}
+
+    response = post(admin, submitted, headers=headers)
+
+    assert response.status_code == 200
+    assert SAVED_MESSAGE in response.text
+    after = stored(db_session_factory)
+    assert (after.log_level, after.log_max_size_mb, after.log_file_count) == ("verbose", 32, 10)
+    assert after.revision == before.revision + 1
+    assert log_values(response.text) == {"log_level": "verbose", "log_max_size_mb": "32", "log_file_count": "10"}
+
+
+def test_an_invalid_number_of_log_files_is_shown_on_the_field_and_nothing_is_saved(admin, db_session_factory, form):
+    before = stored(db_session_factory)
+
+    response = post(admin, {**form, "log_level": "error", "log_file_count": "51"})
+
+    assert response.status_code == 422
+    page = response.text
+    assert INVALID_MESSAGE in page
+    assert 'aria-describedby="log_file_count-error"' in page
+    assert field_error(page, "log_file_count") == "Number of log files must be a whole number from 1 to 50."
+    # The rejected form keeps what was typed.
+    assert input_value(page, "log_file_count") == "51"
+    assert stored(db_session_factory) == before
+
+
+def test_standard_user_gets_403_for_a_log_settings_save_and_nothing_changes(web_client, db_session_factory, form):
+    before = stored(db_session_factory)
+
+    response = post(web_client(STANDARD), {**form, "log_level": "verbose", "log_file_count": "9"})
+
+    assert response.status_code == 403
+    assert stored(db_session_factory) == before

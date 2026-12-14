@@ -95,6 +95,10 @@ class SettingsSnapshot:
     auto_download: bool
     image_quality: str
     revision: int
+    # Defaults keep snapshots built before these settings existed valid.
+    log_level: str = "info"
+    log_max_size_mb: int = 4
+    log_file_count: int = 5
 
 
 @dataclass(frozen=True)

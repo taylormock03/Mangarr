@@ -168,6 +168,9 @@ def test_upgrade_keeps_settings_values_in_their_new_columns(upgraded_db):
         "image_quality": "original",
         "revision": 0,
         "updated_at": "2026-11-01 04:04:10.891797",
+        "log_level": "info",
+        "log_max_size_mb": 4,
+        "log_file_count": 5,
     }]
 
 
@@ -413,3 +416,32 @@ def test_downgrade_to_the_previous_revision_drops_the_preferred_format_and_keeps
     assert "preferred_format" not in _columns(upgraded_db, "users")
     assert _rows(upgraded_db, f"SELECT {USER_COLUMNS} FROM users ORDER BY id") == USERS
     assert _rows(upgraded_db, "SELECT user_id, token_hash FROM user_sessions") == [(1, "hash")]
+
+
+# --- log level, log file size and number of log files -----------------------------
+
+LOG_SETTINGS_PREVIOUS_REVISION = "0007_user_preferred_format"
+
+# Every app_settings column the previous revision has, so the row compares unchanged.
+SETTINGS_COLUMNS = (
+    "id, default_format, preferred_language, title_preference, library_root, check_interval,"
+    " auto_download, image_quality, revision, updated_at"
+)
+
+
+def test_upgrade_gives_the_settings_row_the_default_log_settings(upgraded_db):
+    assert _rows(upgraded_db, "SELECT log_level, log_max_size_mb, log_file_count FROM app_settings") == [
+        ("info", 4, 5)
+    ]
+
+
+def test_downgrade_to_the_previous_revision_drops_the_log_settings_and_keeps_the_settings(upgraded_db):
+    with closing(sqlite3.connect(upgraded_db)) as connection, connection:
+        connection.execute("UPDATE app_settings SET log_level = 'verbose', log_file_count = 9 WHERE id = 1")
+    settings_before = _rows(upgraded_db, f"SELECT {SETTINGS_COLUMNS} FROM app_settings")
+
+    command.downgrade(_alembic_config(upgraded_db), LOG_SETTINGS_PREVIOUS_REVISION)
+
+    columns = _columns(upgraded_db, "app_settings")
+    assert {"log_level", "log_max_size_mb", "log_file_count"}.isdisjoint(columns)
+    assert _rows(upgraded_db, f"SELECT {SETTINGS_COLUMNS} FROM app_settings") == settings_before

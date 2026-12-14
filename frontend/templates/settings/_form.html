@@ -1,7 +1,8 @@
 {#
   Context: `values` (field name -> stored or submitted value), `errors` (field name -> reason),
   `root_change` (None or (old root, new root)), `form_id`, `formats`, `languages`,
-  `title_preferences`, `image_qualities` (value -> label), `check_interval_min`, `check_interval_max`,
+  `title_preferences`, `image_qualities`, `log_levels` (value -> label), `check_interval_min`,
+  `check_interval_max`, `log_max_size_mb_min`, `log_max_size_mb_max`, `log_file_count_min`, `log_file_count_max`,
   optional `csrf_token`; with `oob_notices`, `notices` ((level, message) pairs) ride along out of band.
   Globals: `constants` is the app.constants module.
 #}
@@ -68,6 +69,23 @@
     {{ field_error("auto_download") }}
   </div>
   {{ choice_select("image_quality", "Image quality", image_qualities) }}
+  <h2 class="text-base font-semibold text-white">Log files</h2>
+  <p class="text-sm text-slate-400">Changes to the log files apply within a few seconds, without a restart.</p>
+  {{ choice_select("log_level", "Log level", log_levels) }}
+  <div class="flex flex-col gap-1">
+    <label for="setting-log_max_size_mb" class="text-sm font-medium text-slate-300">Largest log file (MB)</label>
+    <input id="setting-log_max_size_mb" type="number" name="log_max_size_mb" value="{{ values.get('log_max_size_mb') if values.get('log_max_size_mb') is not none else '' }}"
+           min="{{ log_max_size_mb_min }}" max="{{ log_max_size_mb_max }}" step="1" inputmode="numeric"{{ invalid_attrs("log_max_size_mb") }}
+           class="rounded-md border {{ 'border-red-700' if errors.get('log_max_size_mb') else 'border-slate-700' }} bg-slate-950 px-3 py-2 text-sm text-slate-100">
+    {{ field_error("log_max_size_mb") }}
+  </div>
+  <div class="flex flex-col gap-1">
+    <label for="setting-log_file_count" class="text-sm font-medium text-slate-300">Log files kept per process</label>
+    <input id="setting-log_file_count" type="number" name="log_file_count" value="{{ values.get('log_file_count') if values.get('log_file_count') is not none else '' }}"
+           min="{{ log_file_count_min }}" max="{{ log_file_count_max }}" step="1" inputmode="numeric"{{ invalid_attrs("log_file_count") }}
+           class="rounded-md border {{ 'border-red-700' if errors.get('log_file_count') else 'border-slate-700' }} bg-slate-950 px-3 py-2 text-sm text-slate-100">
+    {{ field_error("log_file_count") }}
+  </div>
   <div class="flex flex-wrap items-center gap-2">
     <button type="submit" class="rounded-md bg-brand-600 px-4 py-2 text-sm font-medium text-white hover:bg-brand-500">Save settings</button>
   </div>

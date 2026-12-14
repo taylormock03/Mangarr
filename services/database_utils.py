@@ -101,4 +101,7 @@ def read_settings_snapshot(session: Optional[Session] = None) -> SettingsSnapsho
         auto_download=settings.auto_download,
         image_quality=settings.image_quality,
         revision=settings.revision,
+        log_level=settings.log_level,
+        log_max_size_mb=settings.log_max_size_mb,
+        log_file_count=settings.log_file_count,
     )

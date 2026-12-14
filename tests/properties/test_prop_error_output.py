@@ -91,7 +91,7 @@ def test_runner_error_output_is_clean_and_bounded_for_any_bytes(stderr, returnco
     runner = DownloaderRunner(program="mangadex-downloader", timeout=0 if hang else 60, terminate_grace=1)
     snapshot = SimpleNamespace(
         library_root="/library", default_format="epub", preferred_language="en",
-        title_preference="english", image_quality="original",
+        title_preference="english", image_quality="original", log_level="info",
     )
 
     result = _run_downloader(recorder, runner, manga, snapshot)

@@ -11,13 +11,26 @@ COMMANDS = ("supervise", "web", "worker", "migrate")
 DEFAULT_COMMAND = "supervise"
 EXIT_USAGE = 2
 GUNICORN_CONFIG = Path(__file__).resolve().parent / "gunicorn.conf.py"
-LOG_FORMAT = "%(asctime)s %(levelname)s [%(process)d] %(name)s: %(message)s"
+# The migrate step runs under the Supervisor, so its lines go to the Supervisor's log file.
+LOG_FILE_PROCESSES = {"supervise": "supervisor", "migrate": "supervisor", "web": "web", "worker": "worker"}
 
 logger = logging.getLogger("mangarr")
 
 
-def configure_logging() -> None:
-    logging.basicConfig(level=logging.INFO, format=LOG_FORMAT)
+def configure_logging(process: Optional[str] = None) -> None:
+    """Log to stderr (the container log) and, when ``process`` is given, to that process's log files."""
+    from services import log_files
+
+    logging.basicConfig(level=logging.INFO, format=log_files.LOG_FORMAT)
+    if process is None:
+        return
+    from config.settings import load_settings
+
+    try:
+        log_files.install(process, load_settings().data_dir)
+    except (OSError, ValueError) as exc:
+        # The process still runs and logs to stderr; its own start-up checks report a bad Data_Directory.
+        print(f"Mangarr cannot write its log files: {exc}", file=sys.stderr)
 
 
 def _close_client_on_shutdown(app: Any, client: Any) -> None:
@@ -101,7 +114,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     if command not in COMMANDS:
         print(f"usage: python main.py [{'|'.join(COMMANDS)}]", file=sys.stderr)
         return EXIT_USAGE
-    configure_logging()
+    # Before any app code runs, so the log redaction installed later also covers the file handlers.
+    configure_logging(LOG_FILE_PROCESSES[command])
     if command == "supervise":
         from services import supervisor
 

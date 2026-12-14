@@ -13,6 +13,7 @@ Mangarr is a self-hosted manga library manager for MangaDex. You search MangaDex
 - Stop monitoring and Start monitoring on a series' page choose whether the scheduled update check looks at that series. Files, volumes and chapters are kept, the status line shows "Not monitored", and Check now and Resync still work. Any signed-in user can use it.
 - Manual import for Administrators: upload files or a folder from the browser, or place them in the import folder on the server. Mangarr guesses the series from the name, you confirm it or search again, and you say which volume or volumes the file holds. See [Manual import](#manual-import).
 - Database backups for Administrators: back up now, save any backup to your device, and restore an uploaded backup without restarting Mangarr. See [Backups and restore](#backups-and-restore).
+- Log files: the supervisor, the web process and the background worker each write rotating log files in the data folder. An Administrator sets the level, file size and number of files on the settings page. See [Log files](#log-files).
 - Multiple user accounts with Administrator and Standard roles. Accounts lock out after repeated failed sign-ins, and every form is protected against cross-site request forgery.
 
 ## How it runs
@@ -87,6 +88,24 @@ Administrators manage database backups from the Backups page in the navigation. 
 
 The page does not reload during a restore. The uploaded file stays in the list as `mangarr-uploaded-<UTC time>.db`. If the worker does not pause within 30 seconds, nothing is restored and you can try again. Only one restore runs at a time. A worker started by hand with `python main.py worker` instead of by the supervisor has to be started again after a restore.
 
+## Log files
+
+Each process writes its own set of log files in `logs/` in the data folder:
+
+- `supervisor.log`: the supervisor and the migrate step at start-up;
+- `web.log`: the web process and its workers;
+- `worker.log`: the background worker (update checks, downloads, conversions).
+
+The same lines still go to the container log. When a file reaches its maximum size it becomes `<name>.log.1`, older files move up one number, and the oldest beyond the kept count is deleted. With one file kept, the file starts over instead. The `<name>.log.lock` files coordinate the processes that share a log file; leave them in place.
+
+Administrators set three values in the "Log files" group on the settings page:
+
+- **Log level:** Errors, Warnings, Info (the default) or Verbose. Verbose adds debugging detail, including the downloader's own output. The level also applies to the container log.
+- **Largest log file (MB):** 1 to 1024, default 4.
+- **Log files kept per process:** 1 to 50, default 5, counting the file being written. With the defaults each process uses at most about 20 MB.
+
+Changes apply in every process within about 5 seconds, without a restart. Lowering the number of files deletes the extra old files.
+
 ## Running with Docker
 
 Every push to `main` is tested, then published as a GitHub release and as an amd64 image on GitHub Container Registry and Docker Hub:
@@ -116,6 +135,7 @@ Open `http://localhost:8000`. On first start the setup page creates the first Ad
 
 - `/data` holds the database, its backups, the secret key, the cover cache and the converted copies for Save to device.
 - `/data/import` is the import folder for manual import, and `/data/import-uploads` holds browser uploads waiting to be imported.
+- `/data/logs` holds the log files.
 - `/data/library` is the default library folder, where downloaded volumes are stored. You can change it on the settings page.
 - The container runs as user and group `1000:1000`, so both mounted folders must be writable by that user.
 - The image includes Calibre and has a health check on `/health`.
@@ -147,7 +167,7 @@ Mangarr reads these environment variables. Everything else, such as the default 
 
 | Variable | Default | Purpose |
 |---|---|---|
-| `MANGARR_DATA_DIR` | `./user-files` (`/data` in the image) | Folder for the database, backups, secret key, cover cache and Save to device copies. It also holds `import/` (files waiting to be imported, moved into the library on import) and `import-uploads/` (browser uploads waiting to be imported, removed once imported or after 7 days). |
+| `MANGARR_DATA_DIR` | `./user-files` (`/data` in the image) | Folder for the database, backups, secret key, cover cache and Save to device copies. It also holds `import/` (files waiting to be imported, moved into the library on import) and `import-uploads/` (browser uploads waiting to be imported, removed once imported or after 7 days). It also holds `logs/` (the log files). |
 | `MANGARR_PORT` | `8000` | Port the web interface listens on. |
 | `MANGARR_WEB_WORKERS` | `2` | Number of web worker processes, from 1 to 8. |
 | `MANGARR_WORKER_NICE` | `10` | CPU nice level of the background worker, from 0 to 19. |

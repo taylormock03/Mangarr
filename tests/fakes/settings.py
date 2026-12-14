@@ -15,6 +15,9 @@ _DEFAULTS: dict[str, Any] = {
     "auto_download": True,
     "image_quality": "original",
     "revision": 0,
+    "log_level": "info",
+    "log_max_size_mb": 4,
+    "log_file_count": 5,
 }
 
 

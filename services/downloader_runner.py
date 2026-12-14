@@ -179,7 +179,8 @@ class DownloaderRunner:
             # Progress is read from the log lines, which a user's Downloader config must not silence or bury
             # in bar redraws; the stacked layout would silence them.
             "--progress-bar-layout", "none",
-            "--log-level", "INFO",
+            # DEBUG still prints the INFO lines that progress is read from.
+            "--log-level", "DEBUG" if settings.log_level == "verbose" else "INFO",
         ]
         if not original:
             argv.append("--use-compressed-image")
@@ -277,6 +278,8 @@ class DownloaderRunner:
             if not warned and LAUNCHER_WARNING_MARKER in line:
                 warned = True
                 logger.warning("mangadex-downloader %s: external chapters are not filtered out", mangadex_id)
+            # Only written out at the Verbose log level.
+            logger.debug("mangadex-downloader %s: %s", mangadex_id, line)
             if on_line is not None:
                 on_line(line)
 

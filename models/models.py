@@ -68,6 +68,10 @@ class AppSettings(Base):
     check_interval = Column(Integer, default=6, nullable=False)  # hours
     auto_download = Column(Boolean, default=True, nullable=False)
     image_quality = Column(String(20), default="original", nullable=False)  # original, data-saver
+    # Every process re-reads these through the revision below, so a change needs no restart.
+    log_level = Column(String(20), default="info", nullable=False)  # error, warning, info, verbose
+    log_max_size_mb = Column(Integer, default=4, nullable=False)
+    log_file_count = Column(Integer, default=5, nullable=False)
     # Bumped on every save so the Background_Worker can detect changes by polling.
     revision = Column(Integer, default=0, nullable=False)
     updated_at = Column(

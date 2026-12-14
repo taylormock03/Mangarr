@@ -10,6 +10,13 @@ from typing import Any, Mapping, Optional
 from sqlalchemy import func, or_, update
 from sqlalchemy.orm import Session, sessionmaker
 
+from config.log_settings import (
+    LOG_FILE_COUNT_MAX,
+    LOG_FILE_COUNT_MIN,
+    LOG_LEVELS,
+    LOG_MAX_SIZE_MB_MAX,
+    LOG_MAX_SIZE_MB_MIN,
+)
 from config.paths import PathLike
 from config.settings import load_settings
 from models.models import AppSettings
@@ -30,6 +37,8 @@ FIELDS = (
     "auto_download",
     "image_quality",
 )
+# Optional in a submission: a form that leaves them out keeps the stored log settings.
+LOG_FIELDS = ("log_level", "log_max_size_mb", "log_file_count")
 
 _LANGUAGES_FILE = Path(__file__).resolve().parent.parent / "config" / "mangadex_languages.json"
 # Language code -> display name, in the order the file lists them.
@@ -81,6 +90,32 @@ def _check_interval(raw: Any) -> int:
     return value
 
 
+def _whole_number(raw: Any) -> Optional[int]:
+    if isinstance(raw, int) and not isinstance(raw, bool):
+        return raw
+    if isinstance(raw, str) and _WHOLE_NUMBER_RE.fullmatch(raw.strip()):
+        return int(raw.strip())
+    return None
+
+
+def _log_max_size_mb(raw: Any) -> int:
+    value = _whole_number(raw)
+    if value is None or not LOG_MAX_SIZE_MB_MIN <= value <= LOG_MAX_SIZE_MB_MAX:
+        raise ValueError(
+            f"Log file size must be a whole number of MB from {LOG_MAX_SIZE_MB_MIN} to {LOG_MAX_SIZE_MB_MAX}."
+        )
+    return value
+
+
+def _log_file_count(raw: Any) -> int:
+    value = _whole_number(raw)
+    if value is None or not LOG_FILE_COUNT_MIN <= value <= LOG_FILE_COUNT_MAX:
+        raise ValueError(
+            f"Number of log files must be a whole number from {LOG_FILE_COUNT_MIN} to {LOG_FILE_COUNT_MAX}."
+        )
+    return value
+
+
 def _flag(raw: Any) -> bool:
     if isinstance(raw, bool):
         return raw
@@ -118,7 +153,10 @@ def _library_root(raw: Any) -> str:
 
 
 def validate_settings(values: Mapping[str, Any]) -> dict[str, Any]:
-    """Return every field cleaned, or raise SettingsValidationError naming each invalid field."""
+    """Return every field cleaned, or raise SettingsValidationError naming each invalid field.
+
+    Log fields that are absent are left out of the result, so saving it keeps their stored values.
+    """
     validators = {
         "default_format": lambda raw: _choice(raw, DEFAULT_FORMATS, "default format"),
         "preferred_language": lambda raw: _choice(raw, LANGUAGES, "preferred language"),
@@ -127,12 +165,23 @@ def validate_settings(values: Mapping[str, Any]) -> dict[str, Any]:
         "check_interval": _check_interval,
         "auto_download": _flag,
         "image_quality": lambda raw: _choice(raw, IMAGE_QUALITIES, "image quality"),
+        "log_level": lambda raw: _choice(raw, LOG_LEVELS, "log level"),
+        "log_max_size_mb": _log_max_size_mb,
+        "log_file_count": _log_file_count,
     }
     cleaned: dict[str, Any] = {}
     errors: dict[str, str] = {}
     for name in FIELDS:
         try:
             cleaned[name] = validators[name](values.get(name))
+        except ValueError as exc:
+            errors[name] = str(exc)
+    for name in LOG_FIELDS:
+        raw = values.get(name)
+        if raw is None:
+            continue
+        try:
+            cleaned[name] = validators[name](raw)
         except ValueError as exc:
             errors[name] = str(exc)
     if errors:

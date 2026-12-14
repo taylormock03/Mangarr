@@ -14,6 +14,7 @@ Mangarr is a self-hosted manga library manager for MangaDex. You search MangaDex
 - Manual import for Administrators: upload files or a folder from the browser, or place them in the import folder on the server. Mangarr guesses the series from the name, you confirm it or search again, and you say which volume or volumes the file holds. See [Manual import](#manual-import).
 - Database backups for Administrators: back up now, save any backup to your device, and restore an uploaded backup without restarting Mangarr. See [Backups and restore](#backups-and-restore).
 - Log files: the supervisor, the web process and the background worker each write rotating log files in the data folder. An Administrator sets the level, file size and number of files on the settings page. See [Log files](#log-files).
+- A Tasks page for Administrators shows each scheduled background task with its interval, last run and outcome, next run, recent runs and recent log lines, and can start one with Run now. See [Scheduled tasks](#scheduled-tasks).
 - Multiple user accounts with Administrator and Standard roles. Accounts lock out after repeated failed sign-ins, and every form is protected against cross-site request forgery.
 
 ## How it runs
@@ -105,6 +106,17 @@ Administrators set three values in the "Log files" group on the settings page:
 - **Log files kept per process:** 1 to 50, default 5, counting the file being written. With the defaults each process uses at most about 20 MB.
 
 Changes apply in every process within about 5 seconds, without a restart. Lowering the number of files deletes the extra old files.
+
+## Scheduled tasks
+
+The Tasks page (Administrators only, in the navigation) lists the tasks the background worker runs on its own:
+
+- **Library update check:** checks every monitored series for new chapters and volumes, at the check interval from the settings page.
+- **Worker request cleanup:** once a day, deletes finished background requests older than 7 days.
+
+For each task the page shows its interval, whether it is running now, its next run, its last run (time, outcome and duration), how many runs in a row failed, its last 10 runs and its 50 most recent lines from `logs/worker.log`, newest first. The page refreshes every 10 seconds. Times are UTC, except the log lines, which carry the server's local time (UTC in the Docker image).
+
+**Run now** starts a task straight away. For the update check it queues the same check as Check Library now, so one queued check serves both buttons, and while a check is running nothing more is queued. While the background worker is offline, the run waits and starts when the worker is back. Mangarr keeps the newest 50 runs of each task, and a run that was going on when the worker stopped is shown as Interrupted. Check now on a series' page is not part of the update check's history.
 
 ## Running with Docker
 

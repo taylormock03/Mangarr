@@ -7,15 +7,18 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from models.models import ScheduledTask
+from models.models import ScheduledTask, TaskRun
+from services import scheduled_tasks
 from services.errors import ConflictError
 from services.scheduler import (
     CHECK_ALREADY_RUNNING_MESSAGE,
+    CHECK_FINISHED_MESSAGE,
     JOB_ID,
     TASK_TYPE,
     CheckAlreadyRunningError,
     Scheduler,
 )
+from services.update_checker import RunSummary
 
 T0 = datetime(2024, 1, 1, 0, 0, 0)
 RUN_TIME = timedelta(minutes=5)
@@ -38,6 +41,8 @@ class GatedChecker:
         self.started = asyncio.Event()
         self.release = asyncio.Event()
         self.release.set()
+        # What run() returns; None stands for a checker that reports no summary.
+        self.summary = None
 
     def hold(self) -> None:
         self.release.clear()
@@ -53,6 +58,7 @@ class GatedChecker:
         self.clock.advance(self.run_time)
         if self.failures:
             raise CheckerAborted(self.failures.pop(0))
+        return self.summary
 
 
 @pytest.fixture
@@ -78,6 +84,17 @@ def read_task(db_session_factory):
             return task
         finally:
             session.close()
+
+    return read
+
+
+@pytest.fixture
+def read_runs(db_session_factory):
+    def read() -> list[TaskRun]:
+        with db_session_factory() as session:
+            rows = session.query(TaskRun).order_by(TaskRun.id).all()
+            session.expunge_all()
+            return rows
 
     return read
 
@@ -405,3 +422,111 @@ async def test_reschedule_before_start_only_plans_the_next_run(scheduler, read_t
 
     assert _job(scheduler) is None
     assert read_task().next_run_at == T0 + timedelta(hours=4)
+
+
+# --- Run history ---------------------------------------------------------------
+
+
+async def test_scheduled_library_run_records_a_scheduled_run_with_its_summary(scheduler, checker, fake_clock, read_runs):
+    scheduler.start(6)
+    fake_clock.advance(timedelta(hours=6))
+    checker.summary = RunSummary(checked=40, failed=["a", "b"], new_volumes=3, queued=3)
+
+    await scheduler.run_scheduled()
+
+    [run] = read_runs()
+    assert (run.task_key, run.trigger, run.outcome) == (
+        scheduled_tasks.TASK_UPDATE_CHECK,
+        scheduled_tasks.TRIGGER_SCHEDULED,
+        scheduled_tasks.OUTCOME_SUCCEEDED,
+    )
+    assert run.started_at == T0 + timedelta(hours=6)
+    assert run.finished_at == T0 + timedelta(hours=6) + RUN_TIME
+    assert run.duration_seconds == RUN_TIME.total_seconds()
+    assert run.message == "Checked 40 manga, 2 failed, 3 new volumes, 3 queued."
+
+
+async def test_a_summary_with_one_new_volume_reads_in_the_singular(scheduler, checker, read_runs):
+    checker.summary = RunSummary(checked=1, failed=[], new_volumes=1, queued=0)
+
+    await scheduler.run_scheduled()
+
+    assert read_runs()[0].message == "Checked 1 manga, 0 failed, 1 new volume, 0 queued."
+
+
+async def test_library_check_now_records_a_manual_run(scheduler, read_runs):
+    await scheduler.run_now(None)
+
+    [run] = read_runs()
+    assert run.trigger == scheduled_tasks.TRIGGER_MANUAL
+    assert run.outcome == scheduled_tasks.OUTCOME_SUCCEEDED
+    # The fake checker returns no summary.
+    assert run.message == CHECK_FINISHED_MESSAGE
+
+
+async def test_one_manga_check_now_is_not_a_task_run(scheduler, checker, read_runs, read_task):
+    await scheduler.run_now(5)
+
+    assert checker.scopes == [5]
+    assert read_runs() == []
+    assert read_task().last_run_at is not None
+
+
+async def test_aborted_library_run_records_a_failed_run_with_the_error(scheduler, checker, read_runs):
+    checker.fail_next("MangaDex returned 503")
+
+    await scheduler.run_scheduled()
+
+    [run] = read_runs()
+    assert run.outcome == scheduled_tasks.OUTCOME_FAILED
+    assert run.message == "MangaDex returned 503"
+    assert run.duration_seconds == RUN_TIME.total_seconds()
+
+
+async def test_refused_overlapping_run_records_nothing(scheduler, checker, read_runs):
+    running = await _start_held_run(checker, scheduler.run_now(None))
+
+    with pytest.raises(CheckAlreadyRunningError):
+        await scheduler.run_now(None)
+    await scheduler.run_scheduled()
+
+    [run] = read_runs()
+    assert run.outcome == scheduled_tasks.OUTCOME_RUNNING
+    await _finish(checker, running)
+    [run] = read_runs()
+    assert run.outcome == scheduled_tasks.OUTCOME_SUCCEEDED
+    assert run.trigger == scheduled_tasks.TRIGGER_MANUAL
+
+
+async def test_a_run_history_that_cannot_be_written_does_not_stop_the_check(
+    scheduler, checker, read_runs, read_task, monkeypatch, caplog
+):
+    def broken(*args, **kwargs):
+        raise RuntimeError("history unavailable")
+
+    monkeypatch.setattr(scheduled_tasks, "start_run", broken)
+
+    with caplog.at_level(logging.WARNING, logger="services.scheduler"):
+        await scheduler.run_scheduled()
+
+    assert checker.scopes == [None]
+    assert read_runs() == []
+    task = read_task()
+    assert task.last_run_at == T0 + RUN_TIME
+    assert task.failure_count == 0
+    assert any("run history" in record.getMessage() for record in caplog.records)
+
+
+async def test_a_run_end_that_cannot_be_written_leaves_the_run_open_and_the_check_counted(
+    scheduler, checker, read_runs, read_task, monkeypatch
+):
+    def broken(*args, **kwargs):
+        raise RuntimeError("history unavailable")
+
+    monkeypatch.setattr(scheduled_tasks, "finish_run", broken)
+
+    await scheduler.run_scheduled()
+
+    [run] = read_runs()
+    assert run.outcome == scheduled_tasks.OUTCOME_RUNNING
+    assert read_task().last_run_at == T0 + RUN_TIME

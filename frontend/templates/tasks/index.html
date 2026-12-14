@@ -1,0 +1,16 @@
+{#
+  Context: as tasks/_list.html, without `notice`.
+  Globals: `constants` is the app.constants module.
+#}
+{% extends "base.html" %}
+{% block title %}Tasks · Mangarr{% endblock %}
+{% block content %}
+<section aria-labelledby="tasks-heading">
+  <h1 id="tasks-heading" class="text-2xl font-bold tracking-tight text-white">Scheduled tasks</h1>
+  <p class="mt-2 text-sm text-slate-300">
+    Jobs the background worker runs on its own schedule. Times are UTC, and the list refreshes every
+    {{ refresh_seconds }} seconds.
+  </p>
+  {% include "tasks/_list.html" %}
+</section>
+{% endblock %}

@@ -27,6 +27,7 @@ from app.constants import (
     PROFILE,
     SEARCH,
     SETTINGS,
+    TASKS,
     USERS,
 )
 from app.routers.checks import OFFLINE_NOTICE
@@ -63,6 +64,7 @@ PAGES = (
     HEALTH,
     IMPORT,
     BACKUPS,
+    TASKS,
 )
 actions = st.lists(
     st.one_of(

@@ -180,13 +180,14 @@ class DownloadJob(Base):
     # Relationships
     manga = relationship("Manga", back_populates="download_jobs")
 class WorkerRequest(Base):
-    """Work handed from the Web_App to the Background_Worker (bulk add, check now, rename, device copy)."""
+    """Work handed from the Web_App to the Background_Worker."""
     __tablename__ = "worker_requests"
     __table_args__ = (
         Index("ix_worker_requests_state_created_at", "state", "created_at"),
     )
     id = Column(Integer, primary_key=True, autoincrement=True)
-    kind = Column(String(20), nullable=False)  # bulk_add, check_now, rename, device_copy
+    # bulk_add, check_now, rename, device_copy, resync, import, run_task
+    kind = Column(String(20), nullable=False)
     scope = Column(String(100))
     payload = Column(JSON, default=dict)
     state = Column(String(20), default="pending", nullable=False)  # pending, running, completed, failed
@@ -219,6 +220,20 @@ class ScheduledTask(Base):
     failure_count = Column(Integer, default=0)
     created_at = Column(DateTime, default=utc_now)
     updated_at = Column(DateTime, default=utc_now, onupdate=utc_now)
+class TaskRun(Base):
+    """One run of a scheduled task, kept for the run history on the scheduled tasks page."""
+    __tablename__ = "task_runs"
+    __table_args__ = (
+        Index("ix_task_runs_task_started_at", "task_key", "started_at"),
+    )
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    task_key = Column(String(40), nullable=False)
+    trigger = Column(String(20), nullable=False)  # scheduled, manual
+    started_at = Column(DateTime, nullable=False)
+    finished_at = Column(DateTime)
+    duration_seconds = Column(Float)
+    outcome = Column(String(20), default="running", nullable=False)  # running, succeeded, failed, interrupted
+    message = Column(Text)
 class UserMangaSearch(Base):
     """History of manga searches performed by users."""
     __tablename__ = "user_manga_searches"

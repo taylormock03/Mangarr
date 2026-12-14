@@ -3,21 +3,24 @@ from __future__ import annotations
 
 import inspect
 import logging
+import time
 from datetime import datetime, timedelta
 from typing import Any, Callable, Optional
 
 from sqlalchemy.orm import sessionmaker
 
-from services import worker_requests
+from services import scheduled_tasks, worker_requests
 from services.errors import DatabaseBusyError
+from services.scheduled_tasks import CLEANUP_INTERVAL
 from services.worker import registry
 from services.worker.heartbeat import Heartbeat
 
 logger = logging.getLogger(__name__)
+# Its own logger, so the tasks page can show the cleanup's lines apart from the rest of the poll loop.
+cleanup_logger = logging.getLogger(__name__ + ".cleanup")
 
 POLL_INTERVAL_SECONDS = 3
 REQUEST_RETENTION_DAYS = 7
-CLEANUP_INTERVAL = timedelta(days=1)
 
 # Shown on the activity page while an Update_Checker run is in progress.
 ACTIVITY_UPDATE_CHECK = "Checking for new chapters"
@@ -36,6 +39,49 @@ async def call(fn: Callable[..., Any], *args: Any) -> Any:
 
 def _name(fn: Any) -> str:
     return getattr(fn, "__qualname__", None) or repr(fn)
+
+
+def cleanup_message(deleted: int) -> str:
+    noun = "request" if deleted == 1 else "requests"
+    return f"Deleted {deleted} finished worker {noun}."
+
+
+def run_request_cleanup(now: datetime, trigger: str, session_factory: Optional[sessionmaker] = None) -> int:
+    """Delete finished Worker_Requests past their retention, record the run and return the count.
+
+    A failure is recorded and raised again, so the caller decides when to retry.
+    """
+    started = time.monotonic()
+    try:
+        run_id: Optional[int] = scheduled_tasks.start_run(
+            scheduled_tasks.TASK_REQUEST_CLEANUP, trigger, now, session_factory
+        )
+    except Exception:
+        # The history only informs the tasks page, so the cleanup goes ahead without it.
+        cleanup_logger.warning("Could not record the start of the request cleanup in the run history", exc_info=True)
+        run_id = None
+
+    def finish(outcome: str, message: str) -> None:
+        if run_id is None:
+            return
+        # Offset from the poll time, so a run measured on a fake clock keeps its real length.
+        finished_at = now + timedelta(seconds=time.monotonic() - started)
+        try:
+            scheduled_tasks.finish_run(run_id, outcome, finished_at, message, session_factory)
+        except Exception:
+            cleanup_logger.warning("Could not record the end of the request cleanup in the run history", exc_info=True)
+
+    try:
+        deleted = worker_requests.cleanup_older_than(REQUEST_RETENTION_DAYS, now=now, session_factory=session_factory)
+    except Exception as exc:
+        finish(scheduled_tasks.OUTCOME_FAILED, str(exc) or type(exc).__name__)
+        raise
+    finish(scheduled_tasks.OUTCOME_SUCCEEDED, cleanup_message(deleted))
+    if deleted:
+        cleanup_logger.info(
+            "Deleted %d finished worker request(s) older than %d days", deleted, REQUEST_RETENTION_DAYS
+        )
+    return deleted
 
 
 class Poller:
@@ -172,21 +218,17 @@ class Poller:
         if last is not None and timedelta(0) <= now - last < CLEANUP_INTERVAL:
             return
         try:
-            deleted = worker_requests.cleanup_older_than(
-                REQUEST_RETENTION_DAYS, now=now, session_factory=self._session_factory
-            )
+            run_request_cleanup(now, scheduled_tasks.TRIGGER_SCHEDULED, self._session_factory)
         except DatabaseBusyError:
             # Left due, so the next poll tries again.
-            logger.warning("Could not clean up old worker requests: the database is busy")
+            cleanup_logger.warning("Could not clean up old worker requests: the database is busy")
             return
         except Exception:
             # Retried tomorrow instead of on every poll, so a lasting fault does not flood the log.
-            logger.exception("Could not clean up old worker requests")
+            cleanup_logger.exception("Could not clean up old worker requests")
             self._last_cleanup = now
             return
         self._last_cleanup = now
-        if deleted:
-            logger.info("Deleted %d finished worker request(s) older than %d days", deleted, REQUEST_RETENTION_DAYS)
 
     def _clock_now(self) -> Optional[datetime]:
         clock = getattr(self._ctx, "clock", None)

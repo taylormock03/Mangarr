@@ -44,6 +44,8 @@ IMPORT = "/import"
 
 BACKUPS = "/backups"
 
+TASKS = "/tasks"
+
 USERS = "/users"
 
 PROFILE = "/profile"

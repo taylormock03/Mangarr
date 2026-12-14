@@ -1,0 +1,126 @@
+{#
+  Context: `cards` (dicts with `task`, a scheduled_tasks.TaskView, and `log_lines`, log_files.LogLine
+  items newest first), `urls` (route paths, `{task_key}` filled per task), `refresh_seconds`,
+  optional `csrf_token`, optional `notice` and `notice_level`, which the Run now response sends as an
+  out-of-band notification.
+  The wrapper is replaced on every refresh. Stored times are naive UTC.
+#}
+{%- set outcome_styles = {
+  "running": "border-sky-700 text-sky-200",
+  "succeeded": "border-emerald-700 text-emerald-200",
+  "failed": "border-red-700 text-red-200",
+  "interrupted": "border-slate-700 text-slate-400",
+} -%}
+{%- set level_styles = {
+  "CRITICAL": "text-red-200",
+  "ERROR": "text-red-200",
+  "WARNING": "text-amber-100",
+  "DEBUG": "text-slate-400",
+} -%}
+{%- macro utc(value) -%}
+<time datetime="{{ value.strftime('%Y-%m-%dT%H:%M:%SZ') }}">{{ value.strftime('%Y-%m-%d %H:%M') }} UTC</time>
+{%- endmacro -%}
+{%- macro outcome_badge(run) -%}
+<span class="rounded-md border px-2 py-1 text-sm {{ outcome_styles.get(run.outcome, 'border-slate-700 text-slate-200') }}">{{ run.outcome_label }}</span>
+{%- endmacro -%}
+<div id="task-list" hx-get="{{ urls.list }}" hx-trigger="every {{ refresh_seconds }}s" hx-swap="outerHTML"
+     class="mt-6 flex flex-col gap-6">
+  {%- for card in cards %}
+  {%- set task = card.task %}
+  {%- set action = urls.run.format(task_key=task.key) %}
+  <section id="task-{{ task.key }}" aria-labelledby="task-{{ task.key }}-heading"
+           class="rounded-md border border-slate-800 bg-slate-900 p-4">
+    <div class="flex flex-wrap items-start justify-between gap-3">
+      <div class="min-w-0">
+        <h2 id="task-{{ task.key }}-heading" class="text-lg font-semibold text-white">{{ task.name }}</h2>
+        <p class="mt-1 text-sm text-slate-300">{{ task.description }}</p>
+      </div>
+      {#- The plain form action keeps the button usable without JavaScript. #}
+      <form method="post" action="{{ action }}" hx-post="{{ action }}" hx-target="#task-list"
+            hx-swap="outerHTML" hx-disabled-elt="find button">
+        {% include "library_manage/_csrf.html" %}
+        <button type="submit" aria-label="Run {{ task.name }} now"
+                class="rounded-md border border-slate-700 bg-slate-900 px-3 py-2 text-sm font-medium text-slate-100 hover:bg-slate-800 hover:text-white">
+          Run now
+        </button>
+      </form>
+    </div>
+    <dl class="mt-3 grid grid-cols-1 gap-3 text-sm sm:grid-cols-3">
+      <div>
+        <dt class="text-slate-400">Interval</dt>
+        <dd class="mt-1 text-slate-100">{{ task.interval_text }}</dd>
+      </div>
+      <div>
+        <dt class="text-slate-400">Status</dt>
+        <dd class="mt-1 text-slate-100">{{ "Running now" if task.running else "Idle" }}</dd>
+      </div>
+      <div>
+        <dt class="text-slate-400">Next run</dt>
+        <dd class="mt-1 text-slate-100">
+          {%- if task.next_run_text -%}
+          {{ task.next_run_text }}
+          {%- else -%}
+          {{ utc(task.next_run_at) }}
+          {%- endif -%}
+        </dd>
+      </div>
+      <div>
+        <dt class="text-slate-400">Last run</dt>
+        <dd class="mt-1 flex flex-wrap items-center gap-2 text-slate-100">
+          {%- if task.last_run %}
+          {{ utc(task.last_run.started_at) }}
+          {{ outcome_badge(task.last_run) }}
+          <span class="text-slate-400">{{ task.last_run.duration_text }}</span>
+          {%- elif task.last_run_at %}
+          {{ utc(task.last_run_at) }}
+          {%- else %}
+          Never
+          {%- endif %}
+        </dd>
+      </div>
+      <div>
+        <dt class="text-slate-400">Failed runs in a row</dt>
+        <dd class="mt-1 {{ 'text-red-300' if task.failure_count else 'text-slate-100' }}">{{ task.failure_count }}</dd>
+      </div>
+    </dl>
+
+    <h3 class="mt-4 text-sm font-semibold text-white">Recent runs</h3>
+    {%- if task.runs %}
+    <ul class="mt-2 divide-y divide-slate-800 rounded-md border border-slate-800 bg-slate-950" role="list">
+      {%- for run in task.runs %}
+      <li class="flex flex-col gap-1 px-3 py-2 text-sm">
+        <div class="flex flex-wrap items-center gap-2">
+          {{ outcome_badge(run) }}
+          <span class="text-slate-100">{{ utc(run.started_at) }}</span>
+          <span class="text-slate-400">{{ run.trigger_label }} · {{ run.duration_text }}</span>
+        </div>
+        {%- if run.message %}
+        <p class="break-words text-slate-300">{{ run.message }}</p>
+        {%- endif %}
+      </li>
+      {%- endfor %}
+    </ul>
+    {%- else %}
+    <p class="mt-2 text-sm text-slate-400">No runs recorded yet.</p>
+    {%- endif %}
+
+    <h3 class="mt-4 text-sm font-semibold text-white">Recent log lines</h3>
+    {%- if card.log_lines %}
+    <p class="mt-1 text-sm text-slate-400">Newest first, from the worker log, in the server's time zone.</p>
+    {#- Tracebacks span several lines. #}
+    <pre class="mt-2 max-h-60 overflow-auto whitespace-pre-wrap break-words rounded-md border border-slate-800 bg-slate-950 p-2 text-sm text-slate-200">
+      {%- for line in card.log_lines %}
+<span class="{{ level_styles.get(line.level, '') }}">{{ line.time }} {{ line.level }} {{ line.logger }}: {{ line.message }}</span>
+      {%- endfor -%}
+    </pre>
+    {%- else %}
+    <p class="mt-2 text-sm text-slate-400">No log lines from this task yet.</p>
+    {%- endif %}
+  </section>
+  {%- endfor %}
+</div>
+{%- if notice is defined and notice %}
+{%- with message = notice, level = notice_level if notice_level is defined else "info", oob = true %}
+{% include "partials/notification.html" %}
+{%- endwith %}
+{%- endif %}

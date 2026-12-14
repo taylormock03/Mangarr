@@ -20,6 +20,7 @@ KIND_RENAME = "rename"
 KIND_DEVICE_COPY = "device_copy"
 KIND_RESYNC = "resync"
 KIND_IMPORT = "import"
+KIND_RUN_TASK = "run_task"
 KINDS = frozenset({
     KIND_BULK_ADD,
     KIND_CHECK_NOW,
@@ -27,12 +28,14 @@ KINDS = frozenset({
     KIND_DEVICE_COPY,
     KIND_RESYNC,
     KIND_IMPORT,
+    KIND_RUN_TASK,
 })
 # Kinds where a second request for the same scope joins the active one instead of repeating the work.
 REUSED_KINDS = frozenset({
     KIND_CHECK_NOW,
     KIND_DEVICE_COPY,
     KIND_RESYNC,
+    KIND_RUN_TASK,
 })
 
 STATE_PENDING = "pending"

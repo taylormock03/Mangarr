@@ -445,3 +445,37 @@ def test_downgrade_to_the_previous_revision_drops_the_log_settings_and_keeps_the
     columns = _columns(upgraded_db, "app_settings")
     assert {"log_level", "log_max_size_mb", "log_file_count"}.isdisjoint(columns)
     assert _rows(upgraded_db, f"SELECT {SETTINGS_COLUMNS} FROM app_settings") == settings_before
+
+
+# --- run history of scheduled tasks -----------------------------------------------
+
+TASK_RUNS_PREVIOUS_REVISION = "0008_log_settings"
+
+
+def _tables(db_path):
+    return {row[0] for row in _rows(db_path, "SELECT name FROM sqlite_master WHERE type = 'table'")}
+
+
+def test_upgrade_adds_an_empty_task_runs_table(upgraded_db):
+    assert "task_runs" in _tables(upgraded_db)
+    assert _columns(upgraded_db, "task_runs") == [
+        "id", "task_key", "trigger", "started_at", "finished_at", "duration_seconds", "outcome", "message",
+    ]
+    assert _rows(upgraded_db, "SELECT COUNT(*) FROM task_runs") == [(0,)]
+
+
+def test_downgrade_to_the_previous_revision_drops_the_task_runs_table(upgraded_db):
+    with closing(sqlite3.connect(upgraded_db)) as connection, connection:
+        connection.execute(
+            "INSERT INTO task_runs (task_key, trigger, started_at, outcome)"
+            " VALUES ('update_check', 'manual', '2027-01-12 10:00:00.000000', 'succeeded')"
+        )
+
+    command.downgrade(_alembic_config(upgraded_db), TASK_RUNS_PREVIOUS_REVISION)
+
+    assert "task_runs" not in _tables(upgraded_db)
+    indexes = _rows(upgraded_db, "SELECT name FROM sqlite_master WHERE type = 'index'")
+    assert ("ix_task_runs_task_started_at",) not in indexes
+    assert _rows(upgraded_db, "SELECT log_level, log_max_size_mb, log_file_count FROM app_settings") == [
+        ("info", 4, 5)
+    ]

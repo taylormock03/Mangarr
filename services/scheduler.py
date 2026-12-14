@@ -10,14 +10,16 @@ from apscheduler.triggers.interval import IntervalTrigger
 from sqlalchemy.orm import Session, sessionmaker
 
 from models.models import ScheduledTask
+from services import scheduled_tasks
 from services.database_utils import run_write
 from services.errors import ConflictError
 
 logger = logging.getLogger(__name__)
 
 JOB_ID = "update_checker"
-TASK_TYPE = "check_chapters"
+TASK_TYPE = scheduled_tasks.UPDATE_CHECK_TASK_TYPE
 CHECK_ALREADY_RUNNING_MESSAGE = "A check is already running. Try again when it finishes."
+CHECK_FINISHED_MESSAGE = "The check finished."
 
 
 class CheckAlreadyRunningError(ConflictError):
@@ -45,6 +47,24 @@ def _get_or_create_task(session: Session) -> ScheduledTask:
         session.add(task)
         session.flush()
     return task
+
+
+def _plural(count: int, singular: str, plural: str) -> str:
+    return f"{count} {singular if count == 1 else plural}"
+
+
+def run_summary_message(summary: Any) -> str:
+    """Describe a Library run for the run history; tolerates checkers that return no summary."""
+    checked = getattr(summary, "checked", None)
+    if checked is None:
+        return CHECK_FINISHED_MESSAGE
+    failed = len(getattr(summary, "failed", None) or [])
+    new_volumes = getattr(summary, "new_volumes", 0) or 0
+    queued = getattr(summary, "queued", 0) or 0
+    return (
+        f"Checked {checked} manga, {failed} failed, "
+        f"{_plural(new_volumes, 'new volume', 'new volumes')}, {queued} queued."
+    )
 
 
 class Scheduler:
@@ -107,12 +127,12 @@ class Scheduler:
 
         Raises CheckAlreadyRunningError, without running, while another run is in progress.
         """
-        await self._run(scope)
+        await self._run(scope, scheduled_tasks.TRIGGER_MANUAL)
 
     async def run_scheduled(self) -> None:
         """The interval job: a full Library run whose abort is logged and counted, not raised."""
         try:
-            await self._run(None)
+            await self._run(None, scheduled_tasks.TRIGGER_SCHEDULED)
         except Exception:
             # Already logged (and an abort counted); raising would only make APScheduler log it again.
             pass
@@ -121,20 +141,24 @@ class Scheduler:
         if self._scheduler.running:
             self._scheduler.shutdown(wait=False)
 
-    async def _run(self, scope: Optional[int]) -> None:
+    async def _run(self, scope: Optional[int], trigger: str) -> None:
         # max_instances only guards the interval job, so check-now runs need this guard too.
         if self._running:
             logger.info("Update_Checker run skipped for scope %s: a run is in progress", "library" if scope is None else scope)
             raise CheckAlreadyRunningError()
         self._running = True
         self._mark_running()
+        # Only Library runs are the scheduled task; a one-manga check is not part of its history.
+        task_run_id = self._start_task_run(trigger) if scope is None else None
         try:
-            await self._update_checker.run(scope)
+            summary = await self._update_checker.run(scope)
         except Exception as exc:
             logger.error("Update_Checker run aborted: %s", exc, exc_info=True)
+            self._finish_task_run(task_run_id, scheduled_tasks.OUTCOME_FAILED, str(exc) or type(exc).__name__)
             self._record_run_end(succeeded=False)
             raise
         else:
+            self._finish_task_run(task_run_id, scheduled_tasks.OUTCOME_SUCCEEDED, run_summary_message(summary))
             self._record_run_end(succeeded=True)
         finally:
             self._running = False
@@ -188,6 +212,25 @@ class Scheduler:
         except Exception:
             # The mark only lets the Web_App warn about overlapping checks, so the run goes ahead without it.
             logger.warning("Could not record the start of the Update_Checker run", exc_info=True)
+
+    def _start_task_run(self, trigger: str) -> Optional[int]:
+        try:
+            return scheduled_tasks.start_run(
+                scheduled_tasks.TASK_UPDATE_CHECK, trigger, self._clock.now(), self._session_factory
+            )
+        except Exception:
+            # The history only informs the tasks page, so the check goes ahead without it.
+            logger.warning("Could not record the start of the update check in the run history", exc_info=True)
+            return None
+
+    def _finish_task_run(self, run_id: Optional[int], outcome: str, message: str) -> None:
+        if run_id is None:
+            return
+        try:
+            scheduled_tasks.finish_run(run_id, outcome, self._clock.now(), message, self._session_factory)
+        except Exception:
+            # Left running in the history; the next worker start marks it interrupted.
+            logger.warning("Could not record the end of the update check in the run history", exc_info=True)
 
     def _advance_next_run(self, now: datetime) -> None:
         # Mirrors APScheduler: each fire moves on by one interval, and coalesced or skipped fires collapse.

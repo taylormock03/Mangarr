@@ -1,0 +1,26 @@
+{#
+  Matching one waiting file to a manga. Context: `entry` (EntryView), `query`, `candidates` (CandidateView
+  list), `selected`, `match_url`, `confirm_url`, `import_url`, `values`, `errors`, `csrf_token`.
+#}
+{% extends "base.html" %}
+{% block title %}Match {{ entry.name }} · Mangarr{% endblock %}
+{% block content %}
+<section aria-labelledby="match-heading">
+  <a href="{{ import_url }}" class="text-sm text-slate-300 underline hover:text-white">Back to Import</a>
+  <h1 id="match-heading" class="mt-2 break-all text-2xl font-bold tracking-tight text-white">Match {{ entry.name }}</h1>
+  <p class="mt-2 break-all text-sm text-slate-300">{{ entry.origin }} · {{ entry.location }} · {{ entry.kind }} · {{ entry.size }}</p>
+  <form method="get" action="{{ match_url }}" role="search" aria-label="Search MangaDex again"
+        class="mt-4 flex flex-wrap items-end gap-3 rounded-md border border-slate-800 bg-slate-900 p-3">
+    <input type="hidden" name="source" value="{{ entry.source }}">
+    <div class="flex min-w-0 flex-1 flex-col gap-1">
+      <label for="match-q" class="text-sm font-medium text-slate-300">Search MangaDex for</label>
+      <input id="match-q" type="search" name="q" value="{{ query }}" maxlength="200" required
+             class="rounded-md border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-slate-100">
+    </div>
+    <button type="submit"
+            class="rounded-md border border-slate-700 px-4 py-2 text-sm font-medium text-slate-300 hover:bg-slate-800 hover:text-white">Search again</button>
+  </form>
+  {% include "import/_confirm_form.html" %}
+  <div id="import-result" class="mt-4" aria-live="polite"></div>
+</section>
+{% endblock %}

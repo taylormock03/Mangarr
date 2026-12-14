@@ -19,12 +19,14 @@ KIND_CHECK_NOW = "check_now"
 KIND_RENAME = "rename"
 KIND_DEVICE_COPY = "device_copy"
 KIND_RESYNC = "resync"
+KIND_IMPORT = "import"
 KINDS = frozenset({
     KIND_BULK_ADD,
     KIND_CHECK_NOW,
     KIND_RENAME,
     KIND_DEVICE_COPY,
     KIND_RESYNC,
+    KIND_IMPORT,
 })
 # Kinds where a second request for the same scope joins the active one instead of repeating the work.
 REUSED_KINDS = frozenset({

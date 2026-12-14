@@ -1,0 +1,14 @@
+{#
+  Full page around one import panel, for browsers without htmx.
+  Context: `partial` (import/_status.html or import/_overwrite_dialog.html) and everything it takes.
+#}
+{% extends "base.html" %}
+{% block title %}Import · Mangarr{% endblock %}
+{% block content %}
+<section aria-labelledby="import-panel-heading">
+  <h1 id="import-panel-heading" class="text-2xl font-bold tracking-tight text-white">Import</h1>
+  <div id="import-result" class="mt-4" aria-live="polite">
+    {% include partial %}
+  </div>
+</section>
+{% endblock %}

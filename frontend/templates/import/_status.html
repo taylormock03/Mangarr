@@ -1,0 +1,29 @@
+{#
+  Progress of one import; replaces itself every few seconds while the request is pending or running.
+  Context: `import_request` (WorkerRequest), `active`, `status_url`, `poll_seconds`, `offline_notice`,
+  `manga_url` (set once the import worked), `import_url`.
+#}
+{%- set link_class = "rounded-md border border-slate-700 px-3 py-1 text-sm font-medium text-slate-100 hover:bg-slate-800" -%}
+<section id="import-status" data-import-state="{{ import_request.state }}"
+         class="rounded-md border border-slate-800 bg-slate-900 p-4 text-sm text-slate-300"
+         {%- if active %} hx-get="{{ status_url }}" hx-trigger="every {{ poll_seconds }}s" hx-swap="outerHTML"{% endif %}>
+  {%- if active %}
+  <p>{{ "Importing the file." if import_request.state == "running" else "The import is waiting for the background worker." }}</p>
+  {%- if offline_notice %}
+  <p class="mt-2">{{ offline_notice }}</p>
+  {%- endif %}
+  {%- elif import_request.state == "completed" %}
+  <p class="text-emerald-100">{{ import_request.result_message }}</p>
+  <div class="mt-2 flex flex-wrap items-center gap-2">
+    {%- if manga_url %}
+    <a href="{{ manga_url }}" class="{{ link_class }}">Open the manga</a>
+    {%- endif %}
+    <a href="{{ import_url }}" class="{{ link_class }}">Import another file</a>
+  </div>
+  {%- else %}
+  <p role="alert" class="text-red-100">{{ import_request.result_message or "The import failed." }}</p>
+  <div class="mt-2 flex flex-wrap items-center gap-2">
+    <a href="{{ import_url }}" class="{{ link_class }}">Back to Import</a>
+  </div>
+  {%- endif %}
+</section>

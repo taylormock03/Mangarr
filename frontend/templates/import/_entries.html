@@ -1,0 +1,24 @@
+{#
+  The files waiting to be imported; an upload replaces it. Context: `entries` (EntryView list),
+  optional `notice` and `notice_level`, sent out of band after an upload.
+#}
+<div id="import-entries" class="mt-4">
+  {%- if entries %}
+  <ul class="flex flex-col divide-y divide-slate-800 rounded-md border border-slate-800 bg-slate-900" role="list">
+    {%- for entry in entries %}
+    <li class="flex flex-wrap items-center justify-between gap-3 p-3">
+      <div class="min-w-0">
+        <p class="break-all text-sm font-medium text-white">{{ entry.name }}</p>
+        <p class="break-all text-sm text-slate-300">{{ entry.origin }} · {{ entry.location }}</p>
+        <p class="text-sm text-slate-300">{{ entry.kind }} · {{ entry.size }}</p>
+      </div>
+      <a href="{{ entry.match_url }}"
+         class="rounded-md border border-slate-700 px-3 py-1 text-sm font-medium text-slate-100 hover:bg-slate-800">Match</a>
+    </li>
+    {%- endfor %}
+  </ul>
+  {%- else %}
+  <p class="text-sm text-slate-300">Nothing is waiting to be imported. Upload files above or place them in the import folder.</p>
+  {%- endif %}
+</div>
+{% include "library_manage/_notice.html" %}

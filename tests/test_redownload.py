@@ -293,6 +293,27 @@ async def test_only_the_job_s_volume_is_swapped_in(db_session_factory, library):
     assert _no_staging_left(library)
 
 
+async def test_a_redownload_of_one_volume_of_a_shared_file_keeps_that_file_for_the_others(
+    db_session_factory, library
+):
+    shared = f"{FOLDER} Vol. 1-2.epub"
+    volumes = {"1": ("downloaded", shared, OLD), "2": ("downloaded", shared, OLD)}
+    manga_id = _seed(db_session_factory, library, volumes)
+    manager = DownloadManager(db_session_factory)
+    ctx = _context(manager, downloader=_downloader({f"{FOLDER} Vol. 2.epub": NEW}))
+    job_id = await manager.enqueue(manga_id, "one", "2")
+
+    assert await _run_next(manager, ctx) == (job_id, "completed")
+
+    assert (library / FOLDER / shared).read_bytes() == OLD
+    assert (library / FOLDER / f"{FOLDER} Vol. 2.epub").read_bytes() == NEW
+    assert _volumes(db_session_factory, manga_id) == {
+        "1": ("downloaded", f"{FOLDER}/{shared}", "epub"),
+        "2": ("downloaded", f"{FOLDER}/{FOLDER} Vol. 2.epub", "epub"),
+    }
+    assert _no_staging_left(library)
+
+
 async def test_an_unknown_volume_redownload_is_staged_and_linked(db_session_factory, library):
     volumes = {
         "1": ("downloaded", VOL_1_EPUB, OLD),

@@ -18,6 +18,7 @@ ALL_VARIABLES = (
     "MANGARR_SECRET_KEY",
     "MANGARR_SECURE_COOKIES",
     "MANGARR_DEBUG",
+    "MANGARR_IMPORT_MAX_UPLOAD_MB",
 )
 
 
@@ -43,6 +44,7 @@ def test_defaults_when_no_variable_is_set(clean_env):
     assert settings.secret_key is None
     assert settings.secure_cookies is False
     assert settings.debug is False
+    assert settings.import_max_upload_mb == 2048
 
 
 def test_every_variable_can_be_overridden_from_the_process_environment(clean_env, tmp_dir):
@@ -54,6 +56,7 @@ def test_every_variable_can_be_overridden_from_the_process_environment(clean_env
     clean_env.setenv("MANGARR_SECRET_KEY", "k" * 64)
     clean_env.setenv("MANGARR_SECURE_COOKIES", "true")
     clean_env.setenv("MANGARR_DEBUG", "yes")
+    clean_env.setenv("MANGARR_IMPORT_MAX_UPLOAD_MB", "512")
 
     settings = load_settings()
 
@@ -65,6 +68,7 @@ def test_every_variable_can_be_overridden_from_the_process_environment(clean_env
     assert settings.secret_key == "k" * 64
     assert settings.secure_cookies is True
     assert settings.debug is True
+    assert settings.import_max_upload_mb == 512
 
 
 @pytest.mark.parametrize(
@@ -78,6 +82,7 @@ def test_every_variable_can_be_overridden_from_the_process_environment(clean_env
         ("MANGARR_SECRET_KEY", "from-env", "secret_key", "from-env"),
         ("MANGARR_SECURE_COOKIES", "1", "secure_cookies", True),
         ("MANGARR_DEBUG", "1", "debug", True),
+        ("MANGARR_IMPORT_MAX_UPLOAD_MB", "100", "import_max_upload_mb", 100),
     ],
 )
 def test_one_override_leaves_the_other_defaults_alone(variable, value, field, expected):
@@ -116,10 +121,23 @@ def test_debug_is_off_for_other_values(value):
     assert load_settings({"MANGARR_DEBUG": value}).debug is False
 
 
-@pytest.mark.parametrize("variable", ["MANGARR_PORT", "MANGARR_WEB_WORKERS", "MANGARR_WORKER_NICE"])
+@pytest.mark.parametrize(
+    "variable", ["MANGARR_PORT", "MANGARR_WEB_WORKERS", "MANGARR_WORKER_NICE", "MANGARR_IMPORT_MAX_UPLOAD_MB"]
+)
 def test_non_integer_value_raises_an_error_naming_the_variable(variable):
     with pytest.raises(ValueError, match=variable):
         load_settings({variable: "abc"})
+
+
+@pytest.mark.parametrize("value", ["1", "102400"])
+def test_import_upload_limit_accepts_its_bounds(value):
+    assert load_settings({"MANGARR_IMPORT_MAX_UPLOAD_MB": value}).import_max_upload_mb == int(value)
+
+
+@pytest.mark.parametrize("value", ["0", "-5", "102401"])
+def test_import_upload_limit_out_of_range_raises_an_error_naming_the_variable(value):
+    with pytest.raises(ValueError, match="MANGARR_IMPORT_MAX_UPLOAD_MB"):
+        load_settings({"MANGARR_IMPORT_MAX_UPLOAD_MB": value})
 
 
 def test_settings_are_immutable_and_hide_the_secret_key():

@@ -15,6 +15,9 @@
     {%- if volume.file_name %}
     <p>The file <span class="break-all font-mono text-slate-100">{{ volume.file_name }}</span> will be deleted
       from the Library folder and the volume marked missing. This cannot be undone.</p>
+    {%- if volume.shared_message %}
+    <p class="mt-2">{{ volume.shared_message }}</p>
+    {%- endif %}
     {%- else %}
     <p>No file is linked to this volume. Confirming marks the volume missing.</p>
     {%- endif %}

@@ -1,0 +1,57 @@
+{#
+  Manual import page. Context: `entries` (EntryView list), `import_folder`, `upload_url`, `upload_field`,
+  `limit_mb`, `ebook_types`, `image_types`, `csrf_token`.
+#}
+{% extends "base.html" %}
+{% block title %}Import · Mangarr{% endblock %}
+{% block content %}
+<section aria-labelledby="import-heading">
+  <h1 id="import-heading" class="text-2xl font-bold tracking-tight text-white">Import</h1>
+  <p class="mt-2 text-sm text-slate-300">
+    Bring manga files Mangarr did not download into the Library. Each file waits below until you match it to a
+    manga and say which volumes it holds.
+  </p>
+  <div class="mt-3 flex flex-col gap-1 text-sm text-slate-300">
+    <p>An ebook file ({{ ebook_types }}) is imported as it is, in its own format.</p>
+    <p>In a folder, every ebook file is a separate import, named after the folder for matching.</p>
+    <p>A folder with no ebook file but page images ({{ image_types }}) is one volume, packed into a CBZ.</p>
+    <p>Files in deeper folders and files whose names start with a dot are not listed.</p>
+  </div>
+</section>
+<section aria-labelledby="import-upload-heading" class="mt-8">
+  <h2 id="import-upload-heading" class="text-lg font-semibold text-white">Upload</h2>
+  <p class="mt-2 text-sm text-slate-300">Up to {{ limit_mb }} MB per upload, all files together.</p>
+  <form method="post" action="{{ upload_url }}" enctype="multipart/form-data"
+        hx-post="{{ upload_url }}" hx-encoding="multipart/form-data"
+        hx-target="#import-entries" hx-swap="outerHTML" hx-disabled-elt="find button"
+        hx-indicator="#import-upload-indicator"
+        class="mt-4 flex flex-col gap-3 rounded-md border border-slate-800 bg-slate-900 p-3">
+    {% include "library_manage/_csrf.html" %}
+    <div class="flex flex-col gap-1">
+      <label for="import-files" class="text-sm font-medium text-slate-300">Ebook files</label>
+      <input id="import-files" type="file" name="{{ upload_field }}" multiple
+             accept=".epub,.cbz,.pdf,.mobi,.azw3" class="text-sm text-slate-100">
+    </div>
+    <div class="flex flex-col gap-1">
+      <label for="import-folder-files" class="text-sm font-medium text-slate-300">Or a folder</label>
+      <input id="import-folder-files" type="file" name="{{ upload_field }}" webkitdirectory multiple
+             class="text-sm text-slate-100">
+    </div>
+    <div class="flex items-center gap-2">
+      <button type="submit" class="rounded-md bg-brand-600 px-4 py-2 text-sm font-medium text-white hover:bg-brand-500">Upload</button>
+      <span id="import-upload-indicator" class="htmx-indicator text-sm text-slate-300">Uploading…</span>
+    </div>
+  </form>
+</section>
+<section aria-labelledby="import-folder-heading" class="mt-8">
+  <h2 id="import-folder-heading" class="text-lg font-semibold text-white">Import folder</h2>
+  <p class="mt-2 text-sm text-slate-300">
+    Files placed in <span class="break-all font-mono text-slate-100">{{ import_folder }}</span> on the server are
+    listed below too. They are moved into the Library when imported, not copied. Reload this page after adding files.
+  </p>
+</section>
+<section aria-labelledby="import-entries-heading" class="mt-8">
+  <h2 id="import-entries-heading" class="text-lg font-semibold text-white">Waiting to be imported</h2>
+  {% include "import/_entries.html" %}
+</section>
+{% endblock %}

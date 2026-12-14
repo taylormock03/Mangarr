@@ -397,6 +397,67 @@ def test_volume_dialog_names_the_unknown_volume(client, factory, library_root):
     assert "Blue Sky Vol. None.epub" in markup
 
 
+def share_one_file(factory, manga_id, labels, relative):
+    """Link several volumes to one file, as an import of a multi-volume file does."""
+    with factory.begin() as session:
+        for volume in session.scalars(select(Volume).where(Volume.manga_id == manga_id)):
+            if volume.volume_label in labels:
+                volume.file_path = relative
+
+
+def test_volume_dialog_names_the_other_volumes_that_hold_the_same_file(client, factory, library_root):
+    manga_id = add_manga(factory, library_root, labels=("1", "2", "3"))
+    shared = "Blue Sky/Blue Sky Vol. 1-3.epub"
+    (library_root / shared).write_bytes(b"three volumes")
+    share_one_file(factory, manga_id, ("1", "2", "3"), shared)
+
+    response = client.get(delete_volume_url(volume_id(factory, manga_id, "2")), headers=HTMX)
+
+    markup = text(response)
+    assert "Blue Sky Vol. 1-3.epub" in markup
+    assert "This file also holds volumes 1 and 3; they lose it too." in markup
+
+
+def test_volume_dialog_names_a_single_other_volume_that_holds_the_same_file(client, factory, library_root):
+    manga_id = add_manga(factory, library_root, labels=("1", "2"))
+    shared = "Blue Sky/Blue Sky Complete.epub"
+    (library_root / shared).write_bytes(b"both volumes")
+    share_one_file(factory, manga_id, ("1", "2"), shared)
+
+    response = client.get(delete_volume_url(volume_id(factory, manga_id, "1")), headers=HTMX)
+
+    assert "This file also holds volume 2, which loses it too." in text(response)
+
+
+def test_volume_dialog_of_a_file_of_its_own_names_no_other_volume(client, factory, library_root):
+    manga_id = add_manga(factory, library_root)
+
+    response = client.get(delete_volume_url(volume_id(factory, manga_id, "1")), headers=HTMX)
+
+    assert "This file also holds" not in text(response)
+
+
+def test_confirmed_delete_of_a_shared_file_marks_every_volume_holding_it_missing(client, factory, library_root):
+    manga_id = add_manga(factory, library_root, labels=("1", "2", "3"))
+    shared = "Blue Sky/Blue Sky Vol. 1-2.epub"
+    (library_root / shared).write_bytes(b"two volumes")
+    share_one_file(factory, manga_id, ("1", "2"), shared)
+
+    response = client.post(
+        delete_volume_url(volume_id(factory, manga_id, "1")), data={"confirm": "yes"}, headers=HTMX
+    )
+
+    assert response.status_code == 200
+    assert "Every volume it held is now missing." in text(response)
+    assert not (library_root / shared).exists()
+    assert volume_row(factory, volume_id(factory, manga_id, "2")) == (None, None, "missing")
+    assert volume_row(factory, volume_id(factory, manga_id, "3")) == (
+        "Blue Sky/Blue Sky Vol. 3.epub",
+        "epub",
+        "downloaded",
+    )
+
+
 def test_volume_post_without_confirmation_shows_the_dialog_and_keeps_the_file(client, factory, library_root):
     manga_id = add_manga(factory, library_root)
     vid = volume_id(factory, manga_id, "1")

@@ -145,6 +145,37 @@ def test_delete_volume_file_removes_the_file_and_marks_the_volume_missing(factor
         assert (volume.file_path, volume.file_format, volume.file_state) == (None, None, "missing")
 
 
+def _share_one_file(factory, root, manga_id, labels, name):
+    """Replace the files of ``labels`` with one file holding them all, as an import of such a file does."""
+    with factory.begin() as session:
+        manga = session.get(Manga, manga_id)
+        relative = f"{manga.folder_name}/{name}"
+        (root / relative).write_bytes(b"several volumes")
+        for volume in manga.volumes:
+            if volume.volume_label in labels:
+                (root / volume.file_path).unlink(missing_ok=True)
+                volume.file_path = relative
+    return relative
+
+
+def test_delete_volume_file_of_a_shared_file_clears_every_volume_linked_to_it(factory, library_root):
+    manga_id = _add_manga(factory, library_root, "Blue Sky", labels=("1", "2", "3"))
+    shared = _share_one_file(factory, library_root, manga_id, ("1", "2"), "Blue Sky Vol. 1-2.epub")
+
+    delete_volume_file(_volume_id(factory, manga_id, "2"), session_factory=factory)
+
+    assert not (library_root / shared).exists()
+    with factory() as session:
+        states = {
+            v.volume_label: (v.file_path, v.file_format, v.file_state)
+            for v in session.scalars(select(Volume).where(Volume.manga_id == manga_id))
+        }
+    assert states["1"] == (None, None, "missing")
+    assert states["2"] == (None, None, "missing")
+    assert states["3"] == ("Blue Sky/Blue Sky Vol. 3.epub", "epub", "downloaded")
+    assert (library_root / "Blue Sky" / "Blue Sky Vol. 3.epub").exists()
+
+
 def test_delete_manga_with_files_removes_the_folder_and_cancels_queued_jobs(factory, library_root):
     manga_id = _add_manga(factory, library_root, "Blue Sky")
     other_id = _add_manga(factory, library_root, "Red Sea", mangadex_id=OTHER_MANGADEX_ID)
@@ -322,6 +353,47 @@ def test_custom_title_renames_the_folder_files_and_cover(factory, library_root):
             "Unknown": "Azure Heights/Azure Heights Vol. None.epub",
         },
     }
+
+
+def test_rename_moves_a_shared_file_once_and_keeps_its_name(factory, library_root):
+    manga_id = _add_manga(factory, library_root, "Blue Sky", labels=("1", "2", "3"))
+    _share_one_file(factory, library_root, manga_id, ("1", "2"), "Blue Sky Vol. 1-2.epub")
+
+    outcome = set_custom_title(manga_id, "Azure", session_factory=factory)
+
+    assert (outcome.status, outcome.folder) == (RENAME_RENAMED, "Azure")
+    assert _tree(library_root) == [
+        "Azure",
+        "Azure/Azure Vol. 3.epub",
+        "Azure/Blue Sky Vol. 1-2.epub",
+        "Azure/cover.jpg",
+    ]
+    assert (library_root / "Azure" / "Blue Sky Vol. 1-2.epub").read_bytes() == b"several volumes"
+    assert _manga(factory, manga_id)["files"] == {
+        "1": "Azure/Blue Sky Vol. 1-2.epub",
+        "2": "Azure/Blue Sky Vol. 1-2.epub",
+        "3": "Azure/Azure Vol. 3.epub",
+    }
+
+
+@pytest.mark.parametrize(
+    ("chosen", "expected"),
+    [
+        (["2"], "Blue Sky Vol. 2.epub"),
+        (["Unknown"], "Blue Sky Vol. None.epub"),
+        (["1", "2", "3", "Unknown"], "Blue Sky Complete.epub"),
+        (["1", "2", "3"], "Blue Sky Vol. 1-3.epub"),
+        (["2", "3"], "Blue Sky Vol. 2-3.epub"),
+        (["1", "3"], "Blue Sky Vol. 1, 3.epub"),
+        (["3", "Unknown"], "Blue Sky Vol. 3, None.epub"),
+    ],
+)
+def test_import_file_name_describes_the_volumes_the_file_holds(chosen, expected):
+    assert library_manage.import_file_name("Blue Sky", chosen, ["1", "2", "3", "Unknown"], ".epub") == expected
+
+
+def test_import_file_name_of_the_only_volume_is_a_single_volume_name():
+    assert library_manage.import_file_name("Blue Sky", ["1"], ["1"], ".cbz") == "Blue Sky Vol. 1.cbz"
 
 
 @pytest.mark.parametrize("stored_folder_name", [True, False], ids=["stored", "derived"])

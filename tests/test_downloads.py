@@ -243,6 +243,32 @@ async def test_enqueue_convert_takes_linked_files_in_another_format(db_session_f
     assert states == {"1": "downloaded", "2": "downloaded", "3": "missing"}
 
 
+async def test_enqueue_convert_leaves_out_a_file_that_holds_several_volumes(db_session_factory, library):
+    volumes = {
+        "1": ("downloaded", f"{FOLDER} Vol. 1-2.epub"),
+        "2": ("downloaded", f"{FOLDER} Vol. 1-2.epub"),
+        "3": ("downloaded", f"{FOLDER} Vol. 3.epub"),
+    }
+    manga_id = _seed(db_session_factory, library, volumes, default_format="mobi")
+    manager = DownloadManager(db_session_factory)
+
+    job_id = await manager.enqueue(manga_id, "convert")
+
+    assert _job(db_session_factory, job_id).volume_labels == ["3"]
+
+
+async def test_enqueue_convert_of_only_shared_files_queues_nothing(db_session_factory, library):
+    volumes = {
+        "1": ("downloaded", f"{FOLDER} Complete.epub"),
+        "2": ("downloaded", f"{FOLDER} Complete.epub"),
+    }
+    manga_id = _seed(db_session_factory, library, volumes, default_format="mobi")
+    manager = DownloadManager(db_session_factory)
+
+    assert await manager.enqueue(manga_id, "convert") is None
+    assert _job_count(db_session_factory) == 0
+
+
 async def test_enqueue_rejects_bad_requests(db_session_factory, library):
     manga_id = _seed(db_session_factory, library, MIXED_VOLUMES)
     manager = DownloadManager(db_session_factory)

@@ -10,6 +10,7 @@ import errno
 import logging
 import os
 import shutil
+from collections import Counter
 from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
@@ -191,10 +192,16 @@ class DownloadManager:
         else:
             manga = session.get(Manga, manga_id)
             target = target_format(manga, read_settings_snapshot(session))
+            holders = Counter(v.file_path for v in volumes if v.file_path)
+            # A file holding several volumes is an import the user chose as it is; converting it
+            # would link the copy to only one of them.
             candidates = [
                 v
                 for v in volumes
-                if v.file_path and v.file_state == FILE_DOWNLOADED and _file_format(v) != target
+                if v.file_path
+                and v.file_state == FILE_DOWNLOADED
+                and _file_format(v) != target
+                and holders[v.file_path] == 1
             ]
         busy = _active_labels(session, manga_id)
         labels = [v.volume_label for v in _ordered(candidates) if v.volume_label not in busy]
@@ -583,6 +590,11 @@ class DownloadManager:
             self._session_factory,
         )
         if old_path == relative:
+            return
+        with session_scope(self._session_factory) as session:
+            still_linked = session.scalar(select(Volume.id).where(Volume.file_path == old_path).limit(1))
+        if still_linked is not None:
+            # An imported file holding other volumes too stays theirs.
             return
         # The old file goes only after the new one is linked, e.g. an EPUB replaced by AZW3.
         try:

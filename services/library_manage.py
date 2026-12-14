@@ -12,7 +12,7 @@ import shutil
 from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Callable, Optional, Union
+from typing import Any, Callable, Optional, Sequence, Union
 
 from sqlalchemy import select, update
 from sqlalchemy.orm import Session, sessionmaker
@@ -241,7 +241,7 @@ def delete_volume_file(
     *,
     session_factory: Optional[sessionmaker] = None,
 ) -> None:
-    """Delete the file linked to a Volume_Record and mark the volume missing."""
+    """Delete the file linked to a Volume_Record and mark every volume of the manga holding it missing."""
     volume_id = _record_id(volume)
 
     def _delete(session: Session) -> None:
@@ -255,11 +255,19 @@ def delete_volume_file(
         if record is None:
             raise NotFoundError(f"volume {volume_id} does not exist")
         path = None
+        holders = [record]
         if record.file_path:
             path = _library_file(_library_root(read_settings_snapshot(session)), record.file_path)
-        record.file_path = None
-        record.file_format = None
-        record.file_state = "missing"
+            # An imported file can hold several volumes; once it is gone none of them has it.
+            holders = list(
+                session.scalars(
+                    select(Volume).where(Volume.manga_id == manga_id, Volume.file_path == record.file_path)
+                )
+            )
+        for holder in holders:
+            holder.file_path = None
+            holder.file_format = None
+            holder.file_state = "missing"
         session.flush()
         if path is not None:
             path.unlink(missing_ok=True)
@@ -384,6 +392,26 @@ def _file_name(folder: str, volume: Volume, current: Path) -> str:
     return f"{folder} Vol. {label}{current.suffix}" if label else current.name
 
 
+def _label_part(label: str) -> str:
+    return NO_VOLUME_FILE_LABEL if label == UNKNOWN_VOLUME_LABEL else safe_name(label or "")
+
+
+def import_file_name(folder: str, chosen: Sequence[str], all_labels: Sequence[str], suffix: str) -> str:
+    """Name for an imported file holding the ``chosen`` volumes; both label lists are in volume order."""
+    if len(chosen) == 1:
+        # Same pattern as a download, so file registration links a later scan of it to the same volume.
+        label = _label_part(chosen[0])
+        return f"{folder} Vol. {label}{suffix}" if label else f"{folder}{suffix}"
+    if set(chosen) >= set(all_labels):
+        return f"{folder} Complete{suffix}"
+    positions = [all_labels.index(label) for label in chosen]
+    parts = [part for part in (_label_part(label) for label in chosen) if part]
+    contiguous = positions == list(range(positions[0], positions[0] + len(positions)))
+    if contiguous and len(parts) == len(chosen) and UNKNOWN_VOLUME_LABEL not in chosen:
+        return f"{folder} Vol. {parts[0]}-{parts[-1]}{suffix}"
+    return f"{folder} Vol. {', '.join(parts)}{suffix}"
+
+
 def _move(src: Path, dst: Path) -> None:
     # os.rename silently replaces an existing file on POSIX; only a case-only change may reuse the entry.
     if os.path.lexists(dst) and not _same_entry(src, dst):
@@ -420,20 +448,29 @@ def _rename_in(session: Session, manga_id: int) -> RenameOutcome:
     if old_folder is not None and old_folder != new_folder and os.path.lexists(old_folder):
         moves.append((old_folder, new_folder))
 
+    holders = Counter(volume.file_path for volume in manga.volumes if volume.file_path)
+    targets: dict[str, str] = {}
     new_paths: dict[int, str] = {}
     for volume in manga.volumes:
         if not volume.file_path:
             continue
-        old_file = _library_file(root, volume.file_path)
-        if old_folder is not None and old_file.is_relative_to(old_folder):
-            current = new_folder / old_file.relative_to(old_folder)
-        else:
-            current = old_file
-        renamed = current.parent / _file_name(new_name, volume, current)
-        target = _library_file(root, renamed.relative_to(root).as_posix())
-        if current != target and os.path.lexists(old_file):
-            moves.append((current, target))
-        relative = target.relative_to(root).as_posix()
+        relative = targets.get(volume.file_path)
+        if relative is None:
+            old_file = _library_file(root, volume.file_path)
+            if old_folder is not None and old_file.is_relative_to(old_folder):
+                current = new_folder / old_file.relative_to(old_folder)
+            else:
+                current = old_file
+            if holders[volume.file_path] > 1:
+                # A file holding several volumes has no single volume to name it after, so it keeps its name.
+                renamed = current
+            else:
+                renamed = current.parent / _file_name(new_name, volume, current)
+            target = _library_file(root, renamed.relative_to(root).as_posix())
+            if current != target and os.path.lexists(old_file):
+                moves.append((current, target))
+            relative = target.relative_to(root).as_posix()
+            targets[volume.file_path] = relative
         if relative != volume.file_path:
             new_paths[volume.id] = relative
 

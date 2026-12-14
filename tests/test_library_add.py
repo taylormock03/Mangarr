@@ -455,6 +455,17 @@ async def test_no_volumes_are_queued_when_automatic_download_is_off(db_session_f
     assert len(volumes) == 3
 
 
+async def test_an_add_that_does_not_queue_downloads_queues_no_volume(db_session_factory, user, client, settings, queue):
+    result = await library_add.add_manga(
+        MANGA_ID, user, client, settings, queue, queue_downloads=False, session_factory=db_session_factory
+    )
+
+    assert result.outcome == library_add.OUTCOME_ADDED
+    assert queue.calls == []
+    _, volumes, _ = _load(db_session_factory, result.manga_id)
+    assert [volume.file_state for volume in volumes] == ["missing", "missing", "missing"]
+
+
 async def test_failed_queueing_undoes_the_add(db_session_factory, user, client, settings, queue):
     queue.fail("enqueue", RuntimeError("queue unavailable"))
 

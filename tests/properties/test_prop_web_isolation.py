@@ -20,6 +20,7 @@ from app.constants import (
     DOWNLOAD_CANCEL,
     DOWNLOAD_ENQUEUE,
     HEALTH,
+    IMPORT,
     LIBRARY_BULK_ADD,
     MANGA_DETAIL,
     PROFILE,
@@ -50,7 +51,17 @@ VOLUME_LABELS = ("1", "2", "3")
 
 reuse_fixtures = settings(suppress_health_check=[HealthCheck.function_scoped_fixture], deadline=None)
 
-PAGES = ("/", SEARCH, ACTIVITY, "detail", SETTINGS, USERS, PROFILE, HEALTH)
+PAGES = (
+    "/",
+    SEARCH,
+    ACTIVITY,
+    "detail",
+    SETTINGS,
+    USERS,
+    PROFILE,
+    HEALTH,
+    IMPORT,
+)
 actions = st.lists(
     st.one_of(
         st.tuples(st.just("page"), st.sampled_from(PAGES)),

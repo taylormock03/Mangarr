@@ -12,6 +12,9 @@ DEFAULT_PORT = 8000
 DEFAULT_WEB_WORKERS = 2
 DEFAULT_WORKER_NICE = 10
 DEFAULT_WORKER_IO_CLASS = "best-effort"
+DEFAULT_IMPORT_MAX_UPLOAD_MB = 2048
+IMPORT_MAX_UPLOAD_MB_MIN = 1
+IMPORT_MAX_UPLOAD_MB_MAX = 102400
 
 _TRUE_VALUES = {"1", "true", "yes", "on"}
 _DEBUG_TRUE_VALUES = {"1", "true", "yes"}
@@ -29,6 +32,8 @@ class Settings:
     secure_cookies: bool = False
     # Serves the interactive API docs to Administrators; off in normal use.
     debug: bool = False
+    # Caps one manual-import upload, so a browser cannot fill the Data_Directory's disk.
+    import_max_upload_mb: int = DEFAULT_IMPORT_MAX_UPLOAD_MB
 
 
 def _get(environ: Mapping[str, str], name: str) -> Optional[str]:
@@ -47,6 +52,13 @@ def _get_int(environ: Mapping[str, str], name: str, default: int) -> int:
         raise ValueError(f"{name} must be a whole number, got {raw!r}") from None
 
 
+def _get_bounded_int(environ: Mapping[str, str], name: str, default: int, low: int, high: int) -> int:
+    value = _get_int(environ, name, default)
+    if not low <= value <= high:
+        raise ValueError(f"{name} must be a whole number from {low} to {high}, got {value}")
+    return value
+
+
 def load_settings(environ: Optional[Mapping[str, str]] = None) -> Settings:
     env = os.environ if environ is None else environ
     secure = _get(env, "MANGARR_SECURE_COOKIES")
@@ -60,4 +72,11 @@ def load_settings(environ: Optional[Mapping[str, str]] = None) -> Settings:
         secret_key=_get(env, "MANGARR_SECRET_KEY"),
         secure_cookies=secure is not None and secure.lower() in _TRUE_VALUES,
         debug=debug is not None and debug.lower() in _DEBUG_TRUE_VALUES,
+        import_max_upload_mb=_get_bounded_int(
+            env,
+            "MANGARR_IMPORT_MAX_UPLOAD_MB",
+            DEFAULT_IMPORT_MAX_UPLOAD_MB,
+            IMPORT_MAX_UPLOAD_MB_MIN,
+            IMPORT_MAX_UPLOAD_MB_MAX,
+        ),
     )

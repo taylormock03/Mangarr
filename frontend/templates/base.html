@@ -54,6 +54,7 @@
         {% if user.is_superuser %}
         {{ nav_link(constants.SETTINGS, "Settings") }}
         {{ nav_link(constants.USERS, "Users") }}
+        {{ nav_link(constants.IMPORT, "Import") }}
         {% endif %}
         {% include "auth/sign_out_button.html" %}
       </div>

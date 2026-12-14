@@ -1,0 +1,61 @@
+{#
+  The candidates and the volume choice for one waiting file.
+  Context: `entry` (EntryView), `query`, `candidates`, `selected`, `confirm_url`, `values` (`volumes`, `whole`),
+  `errors` (field -> message), `csrf_token`.
+#}
+{%- if candidates %}
+<form id="import-confirm" method="post" action="{{ confirm_url }}"
+      hx-post="{{ confirm_url }}" hx-target="#import-result" hx-swap="innerHTML" hx-disabled-elt="find button"
+      class="mt-4 flex flex-col gap-4">
+  {% include "library_manage/_csrf.html" %}
+  <input type="hidden" name="source" value="{{ entry.source }}">
+  <input type="hidden" name="q" value="{{ query }}">
+  <fieldset class="flex flex-col gap-3">
+    <legend class="text-sm font-medium text-slate-300">Which manga is it? Best matches for “{{ query }}”</legend>
+    {%- if "mangadex_id" in errors %}
+    <p class="text-sm text-red-300" role="alert">{{ errors.mangadex_id }}</p>
+    {%- endif %}
+    <ul class="flex flex-col gap-3" role="list">
+      {%- for item in candidates %}
+      <li>
+        <label class="flex min-w-0 gap-3 rounded-md border border-slate-800 bg-slate-900 p-3 sm:gap-4">
+          <input type="radio" name="mangadex_id" value="{{ item.mangadex_id }}" class="mt-1"
+                 {%- if item.mangadex_id == selected %} checked{% endif %}>
+          <span class="w-24 shrink-0 sm:w-28">
+            <img src="{{ item.cover_url }}" alt="" loading="lazy" decoding="async" class="cover rounded-md">
+          </span>
+          <span class="flex min-w-0 flex-1 flex-col gap-1">
+            <span class="text-base font-semibold text-white">{{ item.title }}</span>
+            <span class="text-sm text-slate-300">
+              {{ (item.status or "unknown status") | capitalize }}{% if item.year %} · {{ item.year }}{% endif %}
+            </span>
+            {%- if item.library_url %}
+            <span class="text-sm text-emerald-100">In library{% if item.volumes %} · volumes {{ item.volumes }}{% endif %}</span>
+            {%- endif %}
+          </span>
+        </label>
+      </li>
+      {%- endfor %}
+    </ul>
+  </fieldset>
+  <div class="flex flex-col gap-1">
+    <label for="import-volumes" class="text-sm font-medium text-slate-300">Volumes in this file</label>
+    <input id="import-volumes" name="volumes" value="{{ values.volumes }}" maxlength="200" placeholder="3, or 1-3, or 1, 2, 5"
+           {%- if "volumes" in errors %} aria-invalid="true" aria-describedby="import-volumes-error"{% endif %}
+           class="rounded-md border bg-slate-950 px-3 py-2 text-sm text-slate-100 {{ 'border-red-700' if 'volumes' in errors else 'border-slate-700' }}">
+    <p class="text-sm text-slate-400">One volume, a range or a list. Unknown stands for the chapters without a volume.</p>
+    {%- if "volumes" in errors %}
+    <p id="import-volumes-error" class="text-sm text-red-300">{{ errors.volumes }}</p>
+    {%- endif %}
+  </div>
+  <label class="flex items-center gap-2 text-sm text-slate-100">
+    <input type="checkbox" name="whole" value="yes"{% if values.whole %} checked{% endif %}>
+    Whole manga: the file holds every volume
+  </label>
+  <div>
+    <button type="submit" class="rounded-md bg-brand-600 px-4 py-2 text-sm font-medium text-white hover:bg-brand-500">Import</button>
+  </div>
+</form>
+{%- else %}
+<p class="mt-4 text-sm text-slate-300">No manga on MangaDex matches “{{ query }}”. Search again with another title.</p>
+{%- endif %}

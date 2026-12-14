@@ -11,6 +11,7 @@ Mangarr is a self-hosted manga library manager for MangaDex. You search MangaDex
 - A library dashboard and a detail page for each series, with custom titles, renaming, and deleting series or volumes (with or without their files).
 - Resync from MangaDex on a series' page fetches its titles, description, authors, tags, status and chapters again, refreshes the volume list and downloads the main cover again. If the cover download fails, the old cover is kept and the notification says so. New volumes are queued when automatic download is on. If a new MangaDex title changes the series' name, its folder and files are renamed as after a custom-title change; a custom title still decides the name. Any signed-in user can resync, also for series that are not monitored.
 - Stop monitoring and Start monitoring on a series' page choose whether the scheduled update check looks at that series. Files, volumes and chapters are kept, the status line shows "Not monitored", and Check now and Resync still work. Any signed-in user can use it.
+- Manual import for Administrators: upload files or a folder from the browser, or place them in the import folder on the server. Mangarr guesses the series from the name, you confirm it or search again, and you say which volume or volumes the file holds. See [Manual import](#manual-import).
 - Multiple user accounts with Administrator and Standard roles. Accounts lock out after repeated failed sign-ins, and every form is protected against cross-site request forgery.
 
 ## How it runs
@@ -32,6 +33,44 @@ Each user chooses the format that Save to device gives them, under "Saving to yo
 - While the worker is offline, the copy waits for it and the library file can be saved instead.
 
 Converted copies are kept in the data folder under `device-copies/` for 7 days. Users who choose the same format share one copy. A copy is never served again once the library file it was made from changes, for example after a re-download, and the worker deletes it at its next start or conversion.
+
+## Manual import
+
+Administrators bring their own files into the library from the Import page in the navigation.
+
+Files come from one of two places:
+
+- Upload files or a whole folder from the browser. The upload limit is `MANGARR_IMPORT_MAX_UPLOAD_MB` (2048 MB by default) for all files of one upload together. Uploads wait in `import-uploads/` in the data folder until they are imported, and uploads nobody imports are deleted after 7 days.
+- Place them in `import/` in the data folder on the server (the page shows the full path). Nothing is uploaded, and files are moved into the library, not copied.
+
+Each of these is one import:
+
+- an ebook file (EPUB, CBZ, PDF, MOBI or AZW3) at the top of the import folder or of an upload;
+- each ebook file directly inside a folder there, with the folder name used to guess the series;
+- a folder with no ebook file but page images (JPG, JPEG, PNG, WEBP or GIF) directly in it. It becomes one CBZ, with the pages in natural name order.
+
+Files in deeper folders, names starting with a dot, other file types and links are not listed. An upload with files more than one folder deep is refused.
+
+Mangarr guesses the series from the name. It drops bracketed parts such as `[Group]` and `(2019)`, volume and chapter markers such as `v03`, `Vol. 3`, `c012` and `#3`, and underscores and dots, then shows the five best MangaDex matches, marking the ones already in the library. If the guess is wrong, Search again with another title. A series that is not in the library yet is added when the import runs, like a normal add, and with automatic download on its other volumes are queued.
+
+Then say which volumes the file holds:
+
+- one volume: `3`
+- a range: `1-3`
+- a list: `1, 2, 5`
+- chapters without a volume: `Unknown`
+- or tick Whole manga.
+
+A file that holds several volumes is linked to each of them, and the downloader treats them as present. If a chosen volume already has a file, a popup names that file and asks before replacing it; Cancel changes nothing. A volume that is queued or downloading cannot be imported until that download ends or is cancelled.
+
+Imported files keep their format and go into the series' folder:
+
+- one volume: `<Title> Vol. 3.<ext>`
+- every volume: `<Title> Complete.<ext>`
+- a run of volumes: `<Title> Vol. 1-3.<ext>`
+- any other list: `<Title> Vol. 1, 3.<ext>`
+
+A file that holds several volumes keeps its name when the series is renamed, and Convert all leaves it as it is. Deleting it marks every volume it held as missing, and the delete dialog names those volumes.
 
 ## Running with Docker
 
@@ -61,6 +100,7 @@ docker run -d --name mangarr \
 Open `http://localhost:8000`. On first start the setup page creates the first Administrator account.
 
 - `/data` holds the database, its backups, the secret key, the cover cache and the converted copies for Save to device.
+- `/data/import` is the import folder for manual import, and `/data/import-uploads` holds browser uploads waiting to be imported.
 - `/data/library` is the default library folder, where downloaded volumes are stored. You can change it on the settings page.
 - The container runs as user and group `1000:1000`, so both mounted folders must be writable by that user.
 - The image includes Calibre and has a health check on `/health`.
@@ -92,7 +132,7 @@ Mangarr reads these environment variables. Everything else, such as the default 
 
 | Variable | Default | Purpose |
 |---|---|---|
-| `MANGARR_DATA_DIR` | `./user-files` (`/data` in the image) | Folder for the database, backups, secret key, cover cache and Save to device copies. |
+| `MANGARR_DATA_DIR` | `./user-files` (`/data` in the image) | Folder for the database, backups, secret key, cover cache and Save to device copies. It also holds `import/` (files waiting to be imported, moved into the library on import) and `import-uploads/` (browser uploads waiting to be imported, removed once imported or after 7 days). |
 | `MANGARR_PORT` | `8000` | Port the web interface listens on. |
 | `MANGARR_WEB_WORKERS` | `2` | Number of web worker processes, from 1 to 8. |
 | `MANGARR_WORKER_NICE` | `10` | CPU nice level of the background worker, from 0 to 19. |
@@ -100,6 +140,7 @@ Mangarr reads these environment variables. Everything else, such as the default 
 | `MANGARR_SECRET_KEY` | generated | Secret key. If unset, one is generated on first start and stored in the data folder. |
 | `MANGARR_SECURE_COOKIES` | off | Marks session cookies as Secure. Turn it on when Mangarr is served over HTTPS. |
 | `MANGARR_DEBUG` | off | Serves the API docs at `/docs`, `/redoc` and `/openapi.json` to signed-in Administrators. |
+| `MANGARR_IMPORT_MAX_UPLOAD_MB` | `2048` | Largest manual-import upload in MB, counting all files of one upload together, from 1 to 102400. |
 
 `MANGARR_SECURE_COOKIES` and `MANGARR_DEBUG` are turned on by `1`, `true` or `yes`.
 

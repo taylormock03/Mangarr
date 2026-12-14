@@ -16,6 +16,9 @@ WORKER_LOCK_FILE = "worker.lock"
 SECRET_KEY_FILE = "secret.key"
 TEMP_DIR = "tmp"
 
+IMPORT_DIR = "import"
+IMPORT_UPLOAD_DIR = "import-uploads"
+
 
 class DataDirectoryError(RuntimeError):
     """The Data_Directory cannot be created or written."""
@@ -85,3 +88,11 @@ def secret_key_path(data_dir: PathLike) -> Path:
 
 def temp_dir(data_dir: PathLike) -> Path:
     return _data_path(data_dir, TEMP_DIR)
+
+
+def import_dir(data_dir: PathLike) -> Path:
+    return _data_path(data_dir, IMPORT_DIR)
+
+
+def import_upload_dir(data_dir: PathLike) -> Path:
+    return _data_path(data_dir, IMPORT_UPLOAD_DIR)

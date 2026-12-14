@@ -8,6 +8,7 @@ from typing import Any, Optional
 
 from fastapi import APIRouter, Depends, Form, Path, Request
 from fastapi.responses import RedirectResponse, Response
+from sqlalchemy import select
 
 from app import constants, error_response, render
 from app.dependencies import current_user, get_settings, is_htmx
@@ -65,10 +66,23 @@ class VolumeView:
     manga_title: str
     name: str
     file_name: Optional[str]
+    # Names the other volumes an imported file also holds, since deleting it takes it from them too.
+    shared_message: Optional[str] = None
 
 
 def _volume_name(label: str) -> str:
     return "Unknown volume" if label == UNKNOWN_VOLUME_LABEL else f"Volume {label}"
+
+
+def _shared_message(labels: list[str]) -> Optional[str]:
+    if not labels:
+        return None
+    names = ["the Unknown volume" if label == UNKNOWN_VOLUME_LABEL else label for label in labels]
+    if len(names) == 1:
+        subject = names[0] if labels[0] == UNKNOWN_VOLUME_LABEL else f"volume {names[0]}"
+        return f"This file also holds {subject}, which loses it too."
+    listed = ", ".join(names[:-1]) + " and " + names[-1]
+    return f"This file also holds volumes {listed}; they lose it too."
 
 
 def _load_manga(manga_id: int, settings: SettingsSnapshot) -> MangaView:
@@ -86,12 +100,26 @@ def _load_volume(volume_id: int, settings: SettingsSnapshot) -> VolumeView:
         if volume is None:
             raise NotFoundError(VOLUME_NOT_FOUND_MESSAGE)
         file_name = PurePosixPath(volume.file_path).name if volume.file_path else None
+        others: list[str] = []
+        if volume.file_path:
+            others = list(
+                session.scalars(
+                    select(Volume.volume_label)
+                    .where(
+                        Volume.manga_id == volume.manga_id,
+                        Volume.file_path == volume.file_path,
+                        Volume.id != volume.id,
+                    )
+                    .order_by(Volume.sort_key, Volume.volume_label)
+                )
+            )
         return VolumeView(
             volume.id,
             volume.manga_id,
             display_title(volume.manga, settings),
             _volume_name(volume.volume_label),
             file_name,
+            _shared_message(others),
         )
 
 
@@ -324,7 +352,10 @@ def delete_volume_file(
             "back_url": context["detail_url"],
             "back_label": f"Back to {volume.manga_title}",
         },
-        notice=f"Deleted the file of {volume.manga_title} {volume.name}. The volume is now missing.",
+        notice=(
+            f"Deleted the file of {volume.manga_title} {volume.name}. "
+            + ("Every volume it held is now missing." if volume.shared_message else "The volume is now missing.")
+        ),
         changed=True,
     )
 

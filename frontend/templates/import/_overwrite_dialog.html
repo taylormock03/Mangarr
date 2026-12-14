@@ -1,0 +1,36 @@
+{#
+  Asks before an import replaces files the chosen volumes already have; nothing is queued until Replace.
+  Context: `conflicts` (list of (volume name, file name)), `fields` (the confirm form's values), `confirm_url`,
+  `back_url`, `embedded` (true for an htmx response), `csrf_token`.
+#}
+{%- set single = conflicts | length == 1 -%}
+{#- A native modal dialog; without JavaScript the open attribute still shows it in the page. #}
+<dialog open data-import-dialog x-data x-init="$el.close(); $el.showModal()"
+        role="alertdialog" aria-labelledby="import-overwrite-heading" aria-describedby="import-overwrite-body"
+        class="max-w-md rounded-md border border-slate-700 bg-slate-900 p-4 text-slate-100 shadow-lg">
+  <h2 id="import-overwrite-heading" class="break-words text-lg font-semibold text-white">
+    Replace the existing file{{ "" if single else "s" }}?
+  </h2>
+  <div id="import-overwrite-body" class="mt-2 text-sm text-slate-300">
+    {%- for name, file_name in conflicts %}
+    <p>{{ name }} already has a file: <span class="break-all font-mono text-slate-100">{{ file_name }}</span>.</p>
+    {%- endfor %}
+    <p class="mt-2">Replace {{ "it" if single else "them" }} with the imported file? If you cancel, nothing changes.</p>
+  </div>
+  <form method="post" action="{{ confirm_url }}"
+        hx-post="{{ confirm_url }}" hx-target="#import-result" hx-swap="innerHTML" hx-disabled-elt="find button"
+        class="mt-4 flex flex-wrap items-center gap-2">
+    {% include "library_manage/_csrf.html" %}
+    {%- for name, value in fields.items() %}
+    <input type="hidden" name="{{ name }}" value="{{ value }}">
+    {%- endfor %}
+    <input type="hidden" name="overwrite" value="yes">
+    <button type="submit"
+            class="rounded-md border border-red-700 bg-red-800 px-3 py-2 text-sm font-medium text-white hover:bg-red-700">
+      Replace
+    </button>
+    <a href="{{ back_url }}"
+       {%- if embedded %} @click.prevent="$el.closest('dialog').close(); $el.closest('[data-import-dialog]').remove()"{% endif %}
+       class="rounded-md border border-slate-700 bg-slate-900 px-3 py-2 text-sm font-medium text-slate-100 hover:bg-slate-800 hover:text-white">Cancel</a>
+  </form>
+</dialog>

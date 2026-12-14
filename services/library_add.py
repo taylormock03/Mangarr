@@ -247,10 +247,12 @@ async def add_manga(
     settings: SettingsSnapshot,
     download_queue: DownloadQueueProtocol,
     *,
+    queue_downloads: bool = True,
     session_factory: Optional[sessionmaker] = None,
 ) -> AddResult:
     """Add one manga by MangaDex_ID or mangadex.org link; raises ValidationError for a bad reference.
 
+    ``queue_downloads`` False leaves every volume unqueued even with automatic downloads on.
     MangaDex failures other than "not found" propagate, as does any failure after
     which every Database change of the add has been undone.
     """
@@ -290,7 +292,7 @@ async def add_manga(
             logger.warning("Main cover of manga %s will be retried on the next update check", mangadex_id)
         else:
             _store_cover(manga_id, cover.relative_to(root).as_posix(), session_factory)
-        if settings.auto_download:
+        if settings.auto_download and queue_downloads:
             for volume in volumes:
                 await download_queue.enqueue(manga_id, "one", volume.volume_label)
     except BaseException:

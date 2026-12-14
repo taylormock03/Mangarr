@@ -126,6 +126,7 @@ def _include_routers(app: FastAPI) -> None:
         manga_detail,
         manga_resync,
         manga_monitoring,
+        manual_import,
         profile,
         search,
         settings_routes,
@@ -149,6 +150,7 @@ def _include_routers(app: FastAPI) -> None:
         activity,
         checks,
         settings_routes,
+        manual_import,
         health,
     ):
         app.include_router(module.router)

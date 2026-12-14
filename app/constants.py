@@ -40,6 +40,8 @@ MANAGE_DELETE_VOLUME_FILE = "/manage/volumes/{volume_id}/delete-file"
 
 SETTINGS = "/settings"
 
+IMPORT = "/import"
+
 USERS = "/users"
 
 PROFILE = "/profile"

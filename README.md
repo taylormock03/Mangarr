@@ -33,10 +33,11 @@ Converted copies are kept in the data folder under `device-copies/` for 7 days. 
 
 ## Running with Docker
 
-Every push to `main` is tested, then published as a GitHub release and as an amd64 image on GitHub Container Registry:
+Every push to `main` is tested, then published as a GitHub release and as an amd64 image on GitHub Container Registry and Docker Hub:
 
 ```sh
 docker pull ghcr.io/taylormock03/mangarr:latest
+docker pull taylormock03/mangarr:latest
 ```
 
 Or build the image yourself:

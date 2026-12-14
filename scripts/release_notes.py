@@ -1,14 +1,15 @@
 #!/usr/bin/env python3
 """Write the Markdown notes for a GitHub release from the commits since the previous release.
 
-Usage: scripts/release_notes.py --tag v0.1.5 --image ghcr.io/owner/mangarr:0.1.5 [--target SHA] [--repo DIR]
+Usage: scripts/release_notes.py --tag v0.1.5 --image ghcr.io/owner/mangarr:0.1.5 [--image ...] [--target SHA] [--repo DIR]
 """
+from __future__ import annotations
 
 import argparse
 import re
 import subprocess
 import sys
-from typing import Optional
+from typing import Optional, Sequence
 
 FEATURES = "Features"
 BUG_FIXES = "Bug fixes"
@@ -77,8 +78,9 @@ def group(found: list[tuple[str, str]]) -> dict[str, list[str]]:
     return groups
 
 
-def render(image: str, previous: Optional[str], groups: dict[str, list[str]]) -> str:
-    lines = [f"Image: `{image}`", ""]
+def render(image: str | Sequence[str], previous: Optional[str], groups: dict[str, list[str]]) -> str:
+    images = [image] if isinstance(image, str) else list(image)
+    lines = [f"Image: `{name}`" for name in images] + [""]
     if not any(groups.values()):
         lines.append(f"No changes since {previous}." if previous else "No changes in this first release.")
         return "\n".join(lines) + "\n"
@@ -90,7 +92,7 @@ def render(image: str, previous: Optional[str], groups: dict[str, list[str]]) ->
     return "\n".join(lines) + "\n"
 
 
-def notes(repo: str, new_tag: str, target: str, image: str) -> str:
+def notes(repo: str, new_tag: str, target: str, image: str | Sequence[str]) -> str:
     previous = previous_tag(repo, target, new_tag)
     return render(image, previous, group(commits(repo, target, previous)))
 
@@ -99,7 +101,10 @@ def main(argv: Optional[list[str]] = None) -> int:
     parser = argparse.ArgumentParser(description="Write the release notes for a new release tag.")
     parser.add_argument("--tag", required=True, help="the tag being created, e.g. v0.1.5")
     parser.add_argument("--target", default="HEAD", help="the commit the release points at")
-    parser.add_argument("--image", required=True, help="the published image, shown at the top of the notes")
+    parser.add_argument(
+        "--image", required=True, action="append",
+        help="a published image, shown at the top of the notes; repeat for each registry",
+    )
     parser.add_argument("--repo", default=".", help="the git repository to read")
     args = parser.parse_args(argv)
     try:

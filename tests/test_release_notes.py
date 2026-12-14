@@ -241,3 +241,14 @@ def test_main_prints_the_notes_and_returns_zero(repo, capsys):
     assert code == 0
     assert out.splitlines()[0] == f"Image: `{IMAGE}`"
     assert f"- printed ({short_hash})" in out
+
+
+def test_every_published_image_is_listed_in_order(repo, capsys):
+    repo.commit("feat: published twice")
+    hub = "taylormock03/mangarr:0.1.5"
+
+    code = release_notes.main(["--repo", str(repo.path), "--tag", "v0.1.5", "--image", IMAGE, "--image", hub])
+
+    lines = capsys.readouterr().out.splitlines()
+    assert code == 0
+    assert lines[:3] == [f"Image: `{IMAGE}`", f"Image: `{hub}`", ""]

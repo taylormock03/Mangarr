@@ -16,6 +16,7 @@ from app import constants, error_response, render
 from app.dependencies import current_user, get_db, get_services, get_settings, is_htmx
 from app.routers.library_dashboard import LIBRARY_COVER
 from app.routers.manga_resync import MANGA_RESYNC
+from app.routers.manga_monitoring import MANGA_MONITORING
 from app.validators import CUSTOM_TITLE_MAX, is_uuid
 from config.paths import UnsafePathError, safe_join
 from models.models import Chapter, DownloadJob, Manga, User, UserMangaHistory, Volume, utc_now
@@ -231,6 +232,7 @@ def _page_context(
         "mangadex_url": _mangadex_url(manga),
         "cover_url": _cover_url(manga, settings),
         "resync_url": MANGA_RESYNC.format(manga_id=manga.id),
+        "monitoring_url": MANGA_MONITORING.format(manga_id=manga.id),
         "volumes": volumes,
         "volume_total": len(volumes),
         "chapter_total": chapter_total or 0,

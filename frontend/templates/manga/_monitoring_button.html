@@ -1,0 +1,22 @@
+{#
+  Stop monitoring / Start monitoring button of a manga; the response to a click replaces it.
+  Context: `manga_id`, `monitored`, `monitoring_url`, optional `csrf_token`,
+  optional `notice` and `notice_level`, which the response sends as an out-of-band notification.
+  Globals: `constants` is the app.constants module.
+#}
+{#- The form names the state to set, so a double click cannot flip it back. #}
+<form id="monitoring-{{ manga_id }}" method="post" action="{{ monitoring_url }}"
+      hx-post="{{ monitoring_url }}" hx-swap="outerHTML" hx-disabled-elt="find button"
+      class="inline-block">
+  {% include "library_manage/_csrf.html" %}
+  <input type="hidden" name="monitored" value="{{ 'false' if monitored else 'true' }}">
+  <button type="submit"
+          class="rounded-md border border-slate-700 bg-slate-900 px-3 py-2 text-sm font-medium text-slate-100 hover:bg-slate-800 hover:text-white">
+    {{ "Stop monitoring" if monitored else "Start monitoring" }}
+  </button>
+</form>
+{%- if notice is defined and notice %}
+{%- with message = notice, level = notice_level if notice_level is defined else "info", oob = true %}
+{% include "partials/notification.html" %}
+{%- endwith %}
+{%- endif %}

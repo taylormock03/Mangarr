@@ -7,6 +7,7 @@
   `jobs_changed_event`, `polling`, `download_progress` (bar of the running download, or None),
   `refresh_seconds`, `csrf_token`.
   `resync_url` is the address of the Resync from MangaDex button.
+  `monitoring_url` is the address of the Stop / Start monitoring button.
   Globals: `constants` is the app.constants module.
 #}
 {% extends "base.html" %}
@@ -43,6 +44,7 @@
           Resync from MangaDex
         </button>
       </form>
+      {% with manga_id = manga.id, monitored = manga.monitored %}{% include "manga/_monitoring_button.html" %}{% endwith %}
       {%- set delete_url = constants.MANAGE_DELETE_MANGA.format(manga_id=manga.id) %}
       {#- Posted without the confirmation field, so the response is the confirmation dialog. #}
       <form method="post" action="{{ delete_url }}" hx-post="{{ delete_url }}" hx-target="#manga-manage-panel"

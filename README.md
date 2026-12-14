@@ -10,6 +10,7 @@ Mangarr is a self-hosted manga library manager for MangaDex. You search MangaDex
 - Scheduled update checks that queue newly released volumes. You can also start a check by hand.
 - A library dashboard and a detail page for each series, with custom titles, renaming, and deleting series or volumes (with or without their files).
 - Resync from MangaDex on a series' page fetches its titles, description, authors, tags, status and chapters again, refreshes the volume list and downloads the main cover again. If the cover download fails, the old cover is kept and the notification says so. New volumes are queued when automatic download is on. If a new MangaDex title changes the series' name, its folder and files are renamed as after a custom-title change; a custom title still decides the name. Any signed-in user can resync, also for series that are not monitored.
+- Stop monitoring and Start monitoring on a series' page choose whether the scheduled update check looks at that series. Files, volumes and chapters are kept, the status line shows "Not monitored", and Check now and Resync still work. Any signed-in user can use it.
 - Multiple user accounts with Administrator and Standard roles. Accounts lock out after repeated failed sign-ins, and every form is protected against cross-site request forgery.
 
 ## How it runs
